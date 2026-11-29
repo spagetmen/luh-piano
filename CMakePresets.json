@@ -1,0 +1,27 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "windows",
+      "displayName": "Windows x64 (Visual Studio, VST3 SDK next to src/)",
+      "description": "Expects the SDK at <this folder>/../../sdks/vst3sdk; override VST3_SDK_ROOT otherwise.",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": { "VST3_SDK_ROOT": "${sourceDir}/../../sdks/vst3sdk" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "engine-only",
+      "displayName": "Engine, renderer and tests only (no SDK needed)",
+      "binaryDir": "${sourceDir}/build-engine",
+      "cacheVariables": { "SIM_BUILD_VST3": "OFF", "SIM_BUILD_GUI": "OFF", "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-release", "configurePreset": "windows", "configuration": "Release" },
+    { "name": "windows-debug", "configurePreset": "windows", "configuration": "Debug" },
+    { "name": "engine-only", "configurePreset": "engine-only", "configuration": "Release" }
+  ]
+}

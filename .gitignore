@@ -1,0 +1,24 @@
+# build output
+build/
+build-*/
+out/
+.vs/
+CMakeUserPresets.json
+build-log.txt
+
+# local SDK link (point VST3_SDK_ROOT at your own copy instead)
+includes/
+
+# media and renders: large, generated, never part of the source tree
+docs/video/
+*.wav
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.aiff
+*.flac
+
+# editor / tool state
+.claude/
+*.user
