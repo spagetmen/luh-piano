@@ -74,7 +74,9 @@ float onePoleCoef(double fc, double sr) { return static_cast<float>(std::exp(-2.
 // Air (modal) microphone (see updateMultipoles / updateMics)
 constexpr double kModalMinDist = 0.08;    // m
 // Higher-order (beyond quadrupole) share of a grid pole's far field: kHighOrderShare x^2 / (1 + x^2) d^4 / (1 + d^4),
-// x = f / kHighOrderHz, d = distance / kHighOrderDist (at board scale 1), see highOrderShare / highOrderField. Close to the\n// board (d << 1) the near and direct fields carry the geometry and a mic over the centre sees little of most poles'\n// multipoles: there even a 2 % random share scattered the pair's level differences.
+// x = f / kHighOrderHz, d = distance / kHighOrderDist (at board scale 1), see highOrderShare / highOrderField. Close to the
+// board (d << 1) the near and direct fields carry the geometry and a mic over the centre sees little of most poles'
+// multipoles: there even a 2 % random share scattered the pair's level differences.
 constexpr double kHighOrderShare = 0.5, kHighOrderHz = 300.0, kHighOrderReach = 1.5, kHighOrderDist = 1.5;
 constexpr double kMonoRefHz = 100.0; // reference of the monopole's differentiation (gain 1 at this frequency)
 // Far-field level: each mode's multipole power equals the image-path mic's radiated term averaged over directions.
@@ -114,7 +116,8 @@ double supersonicShare(const BoardDesign& bd, int j)
     return t * t * (3.0 - 2.0 * t);
 }
 
-/** Share of a grid pole's far-field power in the higher orders at a receiver d metres from the board centre (a far-field\n *  effect: ~1 % for the default close pair, ~70 % for a pair 2 m away). */
+/** Share of a grid pole's far-field power in the higher orders at a receiver d metres from the board centre (a far-field
+ *  effect: ~1 % for the default close pair, ~70 % for a pair 2 m away). */
 double highOrderShare(double f, double d, double ms)
 {
     const double x = f * ms / kHighOrderHz, dn = d / (kHighOrderDist * ms);
@@ -249,6 +252,8 @@ void Engine::reset()
     {
         std::memset(symp_->zr, 0, sizeof symp_->zr);
         std::memset(symp_->zi, 0, sizeof symp_->zi);
+        std::memset(symp_->wr, 0, sizeof symp_->wr);
+        std::memset(symp_->wi, 0, sizeof symp_->wi);
         std::memset(symp_->in, 0, sizeof symp_->in);
     }
     std::fill(std::begin(segLive_), std::end(segLive_), false);
@@ -414,9 +419,11 @@ void Engine::layoutSymp(const PianoDesign* old)
 {
     // Rebuild the segment-contiguous layout; carry each key's resonator state over by mode number.
     SympSoA& S = *symp_;
-    static float tr[kSympCap], ti[kSympCap], to[kSympCap]; // audio thread only; avoids 33 kB of stack
+    static float tr[kSympCap], ti[kSympCap], twr[kSympCap], twi[kSympCap], to[kSympCap]; // audio thread only; avoids stack
     std::memcpy(tr, S.zr, sizeof tr);
     std::memcpy(ti, S.zi, sizeof ti);
+    std::memcpy(twr, S.wr, sizeof twr);
+    std::memcpy(twi, S.wi, sizeof twi);
     std::memcpy(to, S.out, sizeof to);
     int oldOff[kNumKeys], oldModes[kNumKeys];
     for (int k = 0; k < kNumKeys; ++k)
@@ -439,12 +446,20 @@ void Engine::layoutSymp(const PianoDesign* old)
                 const bool carry = n < kd.symp.modes && n < oldModes[k];
                 S.zr[pos + n] = carry ? tr[oldOff[k] + n] : 0.0f;
                 S.zi[pos + n] = carry ? ti[oldOff[k] + n] : 0.0f;
+                S.wr[pos + n] = carry ? twr[oldOff[k] + n] : 0.0f;
+                S.wi[pos + n] = carry ? twi[oldOff[k] + n] : 0.0f;
                 // a ringing resonator glides from its old output weight (an instant switch is a step in board B)
                 S.outTgt[pos + n] = kd.symp.out[static_cast<size_t>(n)];
                 S.out[pos + n] = carry ? to[oldOff[k] + n] : S.outTgt[pos + n];
                 S.in[pos + n] = 0.0f;
                 S.pr[pos + n] = 0.0f;
                 S.pi[pos + n] = 0.0f;
+                // reference poles: the string with its damper fully down. A string without a damper has no
+                // reference (q = 0, w stays 0): it always rings, its off-resonance reaction never switches.
+                const float sigD = n < kd.symp.modes ? kd.symp.sigmaDamp[static_cast<size_t>(n)] : 0.0f;
+                const float magD = sigD > 1.0f ? expNeg(-(kd.symp.sigma[static_cast<size_t>(n)] + sigD) * T_) : 0.0f;
+                S.qr[pos + n] = magD * kd.symp.cosw[static_cast<size_t>(n)];
+                S.qi[pos + n] = magD * kd.symp.sinw[static_cast<size_t>(n)];
             }
             pos += kd.symp.stride;
             KeyState& ks = (*keys_)[static_cast<size_t>(k)];
@@ -824,6 +839,8 @@ void Engine::updateMultipoles()
         moments(bd.physM[static_cast<size_t>(j)], a0, a1, a2);
         moments(bd.physN[static_cast<size_t>(j)], b0, b1, b2);
         double c[kMultipoles] = {a0 * b0, a1 * b0, a0 * b1, (a2 - a0 / 3.0) * b0, a1 * b1, a0 * (b2 - b0 / 3.0)};
+        // the net volume an irregular outline gives the modes the rectangle leaves without one (Design.cpp)
+        if (static_cast<size_t>(j) < bd.physMono.size()) c[0] += bd.physMono[static_cast<size_t>(j)];
         // mean square over the directions of a hemisphere of s = c0 + ux c1 + uy c2 + ux^2 c3 + 2 ux uy c4 + uy^2 c5
         const double e = c[0] * c[0] + (c[1] * c[1] + c[2] * c[2]) / 3.0 + (c[3] * c[3] + c[5] * c[5]) / 5.0 + 4.0 * c[4] * c[4] / 15.0 +
                          2.0 * c[3] * c[5] / 15.0 + 2.0 * c[0] * (c[3] + c[5]) / 3.0;
@@ -1535,6 +1552,8 @@ void Engine::control()
                 ks.sympLevel = 0.0f;
                 std::memset(szr, 0, sizeof(float) * static_cast<size_t>(sLen_[k]));
                 std::memset(szi, 0, sizeof(float) * static_cast<size_t>(sLen_[k]));
+                std::memset(symp_->wr + sOff_[k], 0, sizeof(float) * static_cast<size_t>(sLen_[k]));
+                std::memset(symp_->wi + sOff_[k], 0, sizeof(float) * static_cast<size_t>(sLen_[k]));
             }
             else if (undamped || ks.sympLevel >= silentLevel_)
                 ks.sympQuiet = 0;
@@ -2106,7 +2125,8 @@ void Engine::renderChunk(int /*off*/, int len, const float* const* ext, int numE
                 if (!segLive_[g]) continue;
                 const int b0 = segBegin_[g], n = segBegin_[g + 1] - b0;
                 const float drive = segAcc_[g] * sympAmt + extStr_[i] * kExtStringScale;
-                sympF_[g] = simd::rotate(S.zr + b0, S.zi + b0, S.pr + b0, S.pi + b0, S.in + b0, drive, S.out + b0, n);
+                sympF_[g] = simd::rotateRel(S.zr + b0, S.zi + b0, S.wr + b0, S.wi + b0, S.pr + b0, S.pi + b0, S.qr + b0,
+                                            S.qi + b0, S.in + b0, drive, S.out + b0, n);
                 anySymp = true;
             }
         }

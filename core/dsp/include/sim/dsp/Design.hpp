@@ -137,6 +137,9 @@ struct BoardDesign
     std::vector<int16_t> physM, physN;
     std::vector<float> physOmega, physSigma;
     std::vector<float> physRad; ///< sqrt of the radiation efficiency of each physical mode (0..1)
+    /// net-volume moment a non-rectangular outline gives a mode the rectangle leaves without one (odd-even, even-even),
+    /// in the units of the monopole moment of the separable integrals (odd-odd: (4 / m pi)(4 / n pi)); 0 for odd-odd
+    std::vector<float> physMono;
     std::vector<int> physBegin;
     std::vector<int16_t> mapPole;
     std::vector<float> mapCoef;

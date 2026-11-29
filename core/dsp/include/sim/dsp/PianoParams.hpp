@@ -125,6 +125,8 @@ enum Param : ParamId
     kBridgeMass = 614,
     kBassBridge = 615,
     kPinAngle = 616,
+    kBoardOutline = 617, ///< outline irregularity: net volume of the modes a rectangle leaves without one
+    kBoardOverlap = 618, ///< scale of the minimum modal overlap (bridge admittance, resolved low modes)
 
     // case, plate, air, lid, floor
     kRimRigidity = 700,
@@ -190,6 +192,7 @@ enum Param : ParamId
     kSysInternalRate = 1300, ///< internal sample-rate cap (applied at prepare)
     kSysPolyphony = 1301,    ///< max sounding keys (quietest released key is faded out)
     kSysDetail = 1302,       ///< audibility thresholds for partial culling / voice shutdown
+    kSysBoardPoles = 1303,   ///< soundboard pole count (0 = from the model richness)
 
     kMaxParamId = 1400
 };

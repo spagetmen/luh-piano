@@ -156,6 +156,37 @@ TEST(sympathetic_halo_stays_below_the_note)
     CHECK(earlyStrong < early + 2.0);
 }
 
+TEST(pedal_press_on_held_notes_blooms_without_a_step)
+{
+    // A held chord, sustain pressed early in its decay. Off resonance a damped string reacts on the bridge like an open
+    // one, so lifting the dampers may only add what builds up at the open strings' resonances: nothing in the first
+    // milliseconds (the full open-string response used to switch in at once: an audible broadband step), and no more
+    // than with the pedal down before the notes.
+    auto render = [](double pedalAt) {
+        auto p = make();
+        set(*p, kRoomMix, 0.0);
+        set(*p, kPedalNoise, -100.0);
+        std::vector<tu::TimedEvent> ev;
+        for (int n : {36, 48, 52, 55}) ev.push_back({0.1, tu::noteOn(n, 0.85f)});
+        if (pedalAt >= 0.0) ev.push_back({pedalAt, tu::cc(64, 1.0f)});
+        return tu::render(*p, 1.6, ev);
+    };
+    const auto dry = render(-1.0), mid = render(0.5), early = render(0.0);
+    auto diff = [&](const tu::Stereo& a, double t0, double t1) {
+        double e = 0.0;
+        for (size_t i = static_cast<size_t>(t0 * 48000); i < static_cast<size_t>(t1 * 48000); ++i)
+        {
+            const double d = a.L[i] - dry.L[i];
+            e += d * d;
+        }
+        return tu::db(std::sqrt(e / ((t1 - t0) * 48000)));
+    };
+    const double onset = diff(mid, 0.5, 0.505), later = diff(mid, 1.0, 1.5), before = diff(early, 1.0, 1.5);
+    NOTE("halo after a mid-decay press: first 5 ms %.1f dB, 1-1.5 s %.1f dB (pedal before the notes %.1f dB)", onset, later, before);
+    CHECK(onset < later - 15.0);
+    CHECK(later < before + 3.0);
+}
+
 TEST(reprepare_at_a_lower_sample_rate)
 {
     // hosts re-activate at other rates: the delay lines shrink, positions and delays must follow (heap corruption)

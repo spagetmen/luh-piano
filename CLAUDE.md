@@ -34,7 +34,7 @@ build\bin\Release\sim_editor_snapshot.exe "build\VST3\Release\Luh Piano.vst3" <d
 * After an out-of-memory / interrupted build, rebuild clean: stale objects compiled against an older
   `PluginDescriptor` layout made the plugin see zero parameters (validator "bypass not in sync"). Low memory:
   `cmake --build build --config Release -- /m:1 /p:CL_MPCount=1`.
-* Status: sim_tests 55/55, validator 47/47 and extensive 537/537, host test all passed, editor pages and settings
+* Status: sim_tests 56/56, validator 47/47 and extensive 537/537, host test all passed, editor pages and settings
   tabs reviewed via the snapshot tool.
 * Line endings: LF (`.gitattributes`); every source file starts with the SPDX header.
 * Matching a recording: `sim_render --state x.luhpiano --midi take.mid --sr 44100` then
@@ -82,6 +82,13 @@ build\bin\Release\sim_editor_snapshot.exe "build\VST3\Release\Luh Piano.vst3" <d
   are needed for the halo to saturate with the bridge coupling instead of growing ~coupling^2. Cached
   control-rate quantities must refresh at a resolution that is negligible against what they scale (the loading
   once used a 0.005 engagement step: x ~300 /s damper loss, it stayed stale and every model swap jumped the halo).
+* Sympathetic resonators are computed relative to the same string with its damper down (reference state `w`, poles
+  `q`, `simd::rotateRel`): off resonance a damped string reacts on the bridge like an open one, so lifting dampers adds
+  only the resonant build-up. Computing the open strings' full response put an instant broadband step on every pedal
+  press over ringing notes (test `pedal_press_on_held_notes_blooms_without_a_step`). Undamped top strings: q = 0.
+* Outline irregularity (`board.outline`, `BoardDesign::physMono`): a net-volume moment and the matching monopole
+  efficiency for non-odd-odd modes, faded out over 300-500 Hz. Keep it below there: a monopole moment on the grid poles
+  only reshuffles their directivity (+-4 dB per treble note when it was applied to every mode).
 * A model swap must be inaudible: `model_swap_is_seamless` (no-op rebuild < -50 dB, real change no click).
   String and sympathetic output weights glide to the new design over 16 control periods (an instant switch is a
   broadband step, audible with the multipole mics). Rebuild-triggering pops also come from stale caches refreshed by
@@ -132,9 +139,9 @@ build\bin\Release\sim_editor_snapshot.exe "build\VST3\Release\Luh Piano.vst3" <d
 * Tone calibration was done by measurement (pitch, decay, spectra, transfer); it has not been tuned by ear. The
   air-mic rework (direct field, near field, grid signs) and the radiation / admittance / band-power changes after it
   changed the board's colour: the body EQ / "Calibration Match" fit predates them.
-* The rectangular plate's low modes leave a radiation trough at ~55-90 Hz (only dipole / quadrupole modes there,
-  which the bass bridge drives hard): partials 2-3 of A0-E1 stay ~10 dB under a real grand's. A real board's irregular
-  outline and ribs would add volume-displacing modes there (not modelled; the body EQ's lowest band can lift it).
+* The rectangular plate's low modes left a radiation trough at ~55-90 Hz (only dipole / quadrupole modes there). The
+  outline irregularity (default 0.7) fills it statistically (+6..+15 dB); a shaped outline (real mode shapes of a
+  grand's board) is not modelled. A dip around 100-125 Hz remains.
 * Pedal halo: since the band-power drives and the admittance fixes it builds more slowly in the first second (the open
   strings absorb at the note's partials; C4 pedal-down -1 dB at 0.5-2 s) and blooms later (+7..12 dB after 3 s).
 * The direct bridge field arrives with the reverberant (pole) field at the same time; a real board's reverberant field

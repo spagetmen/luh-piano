@@ -90,7 +90,7 @@ Legend: **yes** implemented, **approx** simplified model, **no** not implemented
 | | release-velocity dependent fall, half pedal curve, top damper key | yes |
 | | sostenuto / harmonic (partial lift) / bass sustain | yes |
 | | pedal thump / release noise, key release noise, keyframe cross-bleed | yes |
-| | sympathetic resonance (sparse bridge-segment solver) | yes |
+| | sympathetic resonance (sparse bridge-segment solver, relative to the damped strings: no step when the pedal goes down over ringing notes) | yes |
 | Prepared | 7 object types, position, mass (Rayleigh shift), damping, rattle, per-key painting | yes |
 | Alt. excitation | plectrum, E-Bow | yes |
 | | bowed string | no |
@@ -98,6 +98,7 @@ Legend: **yes** implemented, **approx** simplified model, **no** not implemented
 | | dense fixed-pole board (Bank): resolved low modes + log grid fitted to ~1400 physical modes, overlapping poles | yes |
 | | rim rigidity / absorption, wood/rim/plate macros | yes |
 | | radiation efficiency per mode (Wallace's exact baffled-plate integral for the low modes), open-underside short circuit, monopole as volume acceleration | yes |
+| | outline irregularity: net volume of the low dipole / quadrupole modes a rectangle cancels (fills 55-200 Hz); modal overlap control | approx (statistical, not a shaped outline) |
 | | bridge mass, bass bridge decoupling, pin angle, admittance -> string decay (measured modal overlap, strong-coupling limit) | yes |
 | | iron plate ring, Helmholtz cavity with lid | yes |
 | | rib species / cut-off bar geometry, FEM | no |
@@ -125,8 +126,9 @@ Legend: **yes** implemented, **approx** simplified model, **no** not implemented
 The Settings button opens:
 
 * **Performance** - internal sample rate (the physics runs at up to 48 kHz by default and is resampled to the host:
-  half the CPU in 88.2/96 kHz sessions), model richness (partials and board modes), maximum sounding keys, decay
-  detail, sympathetic partials, with live DSP load / latency readouts. These are saved in presets and projects
+  half the CPU in 88.2/96 kHz sessions), model richness (partials and board modes), soundboard resolution (48-256
+  poles), maximum sounding keys, decay detail, sympathetic partials, with live DSP load / latency readouts (each
+  setting's tooltip gives its measured CPU cost). These are saved in presets and projects
   because they change the sound slightly; "Keep my performance settings when loading presets" (a per-computer
   preference) makes the editor leave yours alone.
 * **MIDI** - controller map with MIDI learn (pick a parameter, move a knob or pedal), saved with the preset/project.
@@ -144,9 +146,9 @@ Luh Piano is free and stays free. If it is useful to you, you can support its de
 
 ## Status
 
-* `sim_tests`: 55 engine/model tests (pitch within 0.5 cent, temperaments to 0.001 cent, Scala, flageolet dampers,
+* `sim_tests`: 56 engine/model tests (pitch within 0.5 cent, temperaments to 0.001 cent, Scala, flageolet dampers,
   bit-exact offline rendering incl. internal-rate resampling, no audio-thread allocations, seamless model swaps,
-  body EQ, polyphony limit, MIDI map, stale-mic regression, presets).
+  body EQ, polyphony limit, MIDI map, stale-mic regression, pedal press over ringing notes, presets).
 * Steinberg validator: 47/47, extensive 537/537. `vst3_host_test`: all passed (audio, MIDI incl. CC64 through the
   controller proxies, automation, programs, state, PresetFile round trip, editor attached to a native window).
 * 10-note chord with the pedal down: about 15 % of one core (AVX2, 48 kHz; the low bass's per-key partial budget adds

@@ -15,6 +15,7 @@ namespace {
 
 constexpr uint32_t kLive = kParamAutomatable;
 constexpr uint32_t kRebuild = kParamAutomatable | kParamRebuildsModel;
+constexpr double kDefaultOutline = 0.7; // board.outline (see Design.cpp)
 constexpr uint32_t kLegacy = kParamHidden; // kept for saved states, not shown, not automatable
 
 struct Builder
@@ -118,7 +119,8 @@ void declareParams(Builder& b)
            kParamRebuildsModel | kParamSystem,
            "Number of string partials per string and soundboard modes simulated. The budget is per key: single and two-string "
            "bass notes get the partials a three-string note would use (up to 160), so the low bass keeps its upper partials. "
-           "Higher = brighter bass and denser body, more CPU.");
+           "Higher = brighter bass and denser body. CPU (10-note pedalled chord with bass, 48 kHz): Eco ~18 %, High ~22 %, "
+           "Ultra ~23 % of one core (decayed partials are skipped, so Ultra mostly costs in the attack).");
     b.list(kSysInternalRate, "system.internal_rate", "Internal sample rate", "Internal rate", "System",
            {"Same as host", "Up to 96 kHz", "Up to 48 kHz", "Up to 44.1 kHz", "Up to 32 kHz"}, 2, kParamSystem | kParamRestart,
            "The physics runs at this rate (never above the host's) and is resampled to the host rate. At 88.2/96 kHz "
@@ -126,10 +128,18 @@ void declareParams(Builder& b)
            "but stops the strings at 14 kHz. Applies when the host restarts the plugin (adds a few samples of latency).");
     b.add(kSysPolyphony, "system.polyphony", "Max sounding keys", "Polyphony", "", "System", 4, 88, 88, C::Integer, kParamSystem,
           "Keys allowed to ring at once (each key is up to three strings). Beyond it the quietest released key fades out "
-          "within ~20 ms. 88 = no limit.");
+          "within ~20 ms. 88 = no limit. CPU grows with the sounding keys (~1-2 % of one core per ringing key at "
+          "48 kHz): a limit caps the cost of long pedalled passages.");
     b.list(kSysDetail, "system.detail", "Decay detail", "Detail", "System", {"Full", "Balanced", "Lean", "Minimal"}, 1, kParamSystem,
            "How far below audibility decaying partials and keys keep being computed. Lean and Minimal stop the quiet tails of "
            "long pedalled passages earlier (much less CPU with many sustained notes); Full keeps every tail.");
+    b.list(kSysBoardPoles, "system.board_poles", "Soundboard resolution", "Board poles", "System",
+           {"From model richness", "48 poles", "64 poles", "96 poles", "128 poles", "192 poles", "256 poles"}, 0,
+           kParamRebuildsModel | kParamSystem,
+           "Resonances the soundboard is simulated with (above the lowest modes, each pole stands for a band of the "
+           "board's ~1400 modes). More poles = a finer, less 'averaged' body colour in the mid and treble. CPU: the board "
+           "and every air mic cost about in proportion (48 -> 128 poles ~ +2 %, 128 -> 256 ~ +3 % of one core with two mics "
+           "at 48 kHz); model rebuilds take longer. 'From model richness': 48 / 64 / 96 / 128.");
     b.add(kTranspose, "global.transpose", "Transpose", "Transpose", "st", "Global", -12, 12, 0, C::Integer, kLive,
           "Shifts incoming MIDI notes (the instrument's tuning stays where it is).");
 
@@ -320,9 +330,12 @@ void declareParams(Builder& b)
           "Damper felt touching the vibrating string on key release.")
         .display = ParamDisplay::Decibel;
     b.add(kSympathetic, "sympathetic.amount", "Sympathetic resonance", "Sympathetic", "x", "Pedals", 0.0, 2.0, 1.0, C::Linear, kLive,
-          "Coupling of undamped strings to the bridge motion (pedal resonance, silently held keys).");
+          "Coupling of undamped strings to the bridge motion (pedal resonance, silently held keys). 0 switches the open "
+          "strings off entirely (saves ~7 % of one core while the pedal is down).");
     b.add(kSympModes, "sympathetic.modes", "Sympathetic partials", "Symp. modes", "", "System", 4, kMaxSympModes, 16, C::Integer,
-          kParamRebuildsModel | kParamSystem, "Partials per string in the sympathetic resonator bank (sparse bridge-segment solver).");
+          kParamRebuildsModel | kParamSystem,
+          "Partials per string in the sympathetic resonator bank (sparse bridge-segment solver): more = the pedal halo "
+          "reaches higher. CPU only while dampers are up: with the pedal down ~5 % of one core at 4, ~7 % at 16, ~10 % at 32.");
     b.add(kCrossBleed, "key.cross_bleed", "Keyframe cross-bleed", "Cross-bleed", "", "Pedals", 0.0, 1.0, 0.2, C::Linear, kLive,
           "Vibration through the keyframe nudges the dampers of neighbouring keys when a note is struck.");
 
@@ -372,6 +385,14 @@ void declareParams(Builder& b)
           "0 = bass strings continue on the treble bridge; 1 = separate cantilevered bass bridge near the rim.");
     b.add(kPinAngle, "bridge.pin_angle", "Bridge pin angle", "Pin angle", "deg", "Soundboard", 0.0, 35.0, 20.0, C::Linear, kRebuild,
           "Side-bearing angle: couples horizontal string motion into the board.");
+    b.add(kBoardOutline, "board.outline", "Outline irregularity", "Outline", "", "Soundboard", 0.0, 1.0, kDefaultOutline, C::Linear, kRebuild,
+          "How far the board's outline is from a rectangle. On a rectangle most low modes cancel their own air "
+          "displacement and barely radiate; a grand's bent, tapering outline gives them net volume, which fills the "
+          "bass's second and third partials (55-150 Hz) and warms the tenor. 0 = rectangle. No CPU cost.");
+    b.add(kBoardOverlap, "board.overlap", "Modal overlap", "Overlap", "x", "Soundboard", 0.25, 4.0, 1.0, C::Log, kRebuild,
+          "How much the board's resonances blur into each other (outline, ribs and joints split and spread them). Lower = "
+          "more individual notes: some bloom, some die faster (wolf-like character, it moves with the board's size and "
+          "density); higher = an even, smooth board. 1 = measured grand soundboards. No CPU cost.");
 
     // ---------------------------------------------------------------- case & air
     b.add(kRimRigidity, "rim.rigidity", "Rim rigidity", "Rigidity", "", "Case", 0.0, 1.0, 0.7, C::Linear, kRebuild,
@@ -461,7 +482,7 @@ void declareParams(Builder& b)
                      "the mic above coincidence (more spaced-pair width) and separate lid- and floor-reflection paths, "
                      "each hearing the board from its own mirror position (room-like, a little more position-dependent). "
                      "Contact: a boundary / contact transducer reading structural vibration directly (no pattern, no air "
-                     "path).";
+                     "path). CPU: every mic that is on costs ~0.5 % of one core (air types alike, contact less).";
             b.d.params.add(std::move(p));
         }
         auto num = [&](MicField f, const char* k, const char* n, const char* s, const char* unit, double lo, double hi, double def, const char* help) -> ParamSpec& {
@@ -894,7 +915,7 @@ void declareLayout(PluginDescriptor& d)
                                 6, true));
         p.sections.push_back(at(sec("Crown, ribs & bridge", Accent::Body, 6,
                                     {item(kCrownRadius), item(kDownbearing), item(kRibCount), item(kRibHeight), item(kRibWidth), item(kRibE),
-                                     item(kBridgeMass), item(kBassBridge), item(kPinAngle)}),
+                                     item(kBridgeMass), item(kBassBridge), item(kPinAngle), item(kBoardOutline), item(kBoardOverlap)}),
                                 6));
         p.sections.push_back(at(sec("Rim & plate", Accent::Body, 6,
                                     {macroItem(rim, 3), item(kRimRigidity), item(kRimAbsorption), macroItem(plate, 3), item(kPlateRing),
@@ -962,7 +983,8 @@ void declareLayout(PluginDescriptor& d)
     // system settings (the editor adds its own interface preferences and the About page) ----------
     L.settings.push_back(at(sec("Performance", Accent::Default, 8,
                                 {span(item(kSysInternalRate, Widget::Menu), 2), span(item(kQuality, Widget::Menu), 2),
-                                 span(item(kSysDetail, Widget::Menu), 2), item(kSysPolyphony), item(kSympModes), span(readoutItem(kTelCpu, "DSP load"), 2),
+                                 span(item(kSysDetail, Widget::Menu), 2), span(item(kSysBoardPoles, Widget::Menu), 2), item(kSysPolyphony),
+                                 item(kSympModes), span(readoutItem(kTelCpu, "DSP load"), 2),
                                  span(readoutItem(kTelInternalRate, "Engine rate"), 2), span(readoutItem(kTelLatency, "Latency"), 2),
                                  span(readoutItem(kTelActiveModes, "Active modes"), 2), span(readoutItem(kTelActiveKeys, "Sounding keys"), 2)},
                                 "Saved with every preset and project (they change the sound slightly)."),

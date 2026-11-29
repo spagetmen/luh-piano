@@ -115,6 +115,17 @@ resonators of a segment are one contiguous SIMD run, computed only while a segme
 The sympathetic strings radiate through a second, feed-forward copy of the board modes, so the
 string->board->string loop never closes (unconditionally stable).
 
+Each sympathetic mode is computed *relative to the same string with its damper down*: a reference copy `w` with the
+damper-down poles `q` runs on the same input, and the radiated state is the difference,
+`x = w + drive in, w <- q x, z <- p (z + x) - w` (one more complex multiply per mode, `simd::rotateRel`). Off resonance
+a damped string reacts on the bridge almost exactly like an open one (the felt only adds loss near the string's own
+frequencies), so lifting the dampers may only add what builds up at the resonances. Computing the open strings' full
+response instead (the damped ones contribute nothing) switched their whole off-resonance reaction in at once when the
+pedal went down over ringing notes: a broadband step ~10-20 dB under the notes within the first 5 ms, loudest early in
+the decay. Now the halo builds over the damper lift (~40 ms) and reaches the level it has with the pedal down before the
+notes (test `pedal_press_on_held_notes_blooms_without_a_step`); it is exactly 0 while the damper is down and dies at
+the damper's rate on release. Strings without a damper (above the top damped key) have no reference (`q = 0`).
+
 ## Soundboard and body
 
 Orthotropic Kirchhoff plate: `D1 = E_L h^3/12(1 - nu nu)`, `D2 = E_R h^3/... + ribs`,
@@ -148,8 +159,12 @@ bridge loss. Three corrections keep single notes from being singled out by the p
 Notes whose partial still lands on a resolved low mode (D4 at 294 Hz on the (3, 5) mode, overlap ~0.3 there) keep a
 faster decay: real boards have such dead spots too.
 
+"Modal overlap" (default 1 = the measured values above) scales both minimum overlaps, the admittance's (string losses)
+and the resolved low modes' (`kLowModeOverlap`): lower brings back more note-to-note character (single notes bloom or
+die faster, moving with the board's size and density), higher evens the board out.
+
 The sounding board is a dense set of fixed, shared poles (Bank's fixed-pole parallel filter, as in his real-time
-modal piano), 48/64/96/128 by quality, replacing the former sparse modes + diffuse FDN + drive-point patch (which
+modal piano), 48/64/96/128 by quality or 48-256 set directly ("Soundboard resolution"), replacing the former sparse modes + diffuse FDN + drive-point patch (which
 rang up over 60-100 ms and left 25-35 dB notches between the sparse low modes):
 
 * All physical plate modes below the band limit are computed (~1400 up to 17 kHz for the default board).
@@ -193,7 +208,15 @@ Radiation to air microphones (both air types share the three board terms below; 
   A0-D1 fundamental is weak in recordings although the bridge drives it fully. The resolved low poles' monopole is read
   as volume *acceleration* (its weight divided by `w_k / w_ref` and the shared monopole signal differentiated): unchanged
   at resonance, but a mode's mass-controlled tail radiates flat above it (it fell 6 dB/oct) and its stiffness-controlled
-  skirt falls 12 dB/oct below it. Its spatial character: the multipole
+  skirt falls 12 dB/oct below it. Outline irregularity ("Outline irregularity", default 0.7): on the rectangle only
+  odd-odd modes displace net air, so the dipole and quadrupole modes that fill 55-150 Hz radiated ~k^4 / k^6 and the
+  bass's second and third partials came out ~10 dB under a real board's. A grand's bent, tapering outline with its cut
+  bass corner leaves every mode a net volume of the order of an odd-odd mode of the same indices, with a sign set by
+  where the outline cuts it: volume `eps (2 / m pi)(2 / n pi) A` with a fixed pseudo-random sign, i.e. an added monopole
+  moment and efficiency `eps^2 sigma_11(f) / (m n)^2` (volume^2 scaling, the (1, 1) mode's Wallace efficiency at f). It
+  fades out over 300-500 Hz, where the band-average radiation already treats every mode alike. Measured with a pair 1.6 m
+  in front of the keyboard (bridge force -> mic) at 0.7 against 0: 57-90 Hz +6..+15 dB, 127-200 Hz +6..+14 dB, 250-450 Hz
+  within +-4 dB, 28-36 Hz unchanged, above 500 Hz within 0.5 dB; single notes A0-C3 +2..+4 dB, the treble within 0.3 dB. Its spatial character: the multipole
   expansion about the board centre (below) for subsonic modes, which radiate from their edges and corners only; the
   mode shape under the mic for supersonic ones (plate wavenumber below the acoustic one, `supersonicShare`), whose field
   above the board follows the vibration pattern.
@@ -317,6 +340,10 @@ in every ringing string, audible with the brighter multipole mics (`model_swap_i
   Lean / Minimal).
 * Board B (sympathetic radiation) is stored as the sum A + B while it is live: radiation (mics, cavity) needs one
   projection per mic instead of two with the pedal down; A alone still drives the sympathetic strings.
+* Soundboard resolution: the pole count (from the richness, or 48-256). Measured with a 10-note pedalled chord at
+  48 kHz, 64-sample blocks: 48 poles ~20 %, 128 ~22 %, 256 ~25 % of one core. Sympathetic partials 4 / 16 / 32: ~19 /
+  21 / 24 % (sympathetic resonance off: 14 %). Richness Eco / High / Ultra: ~18 / 22 / 23 %. Two more mics: +1 %. The
+  editor's tooltips quote these.
 ## Tuning
 
 Temperaments are built from their circle of fifths with exact comma fractions (Pythagorean comma

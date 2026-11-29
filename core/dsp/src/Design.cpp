@@ -27,13 +27,16 @@ namespace {
 
 constexpr int kQualityModes[] = {32, 48, 64, 160}; // Ultra: every partial below the band limit, up to 160 (the bass)
 constexpr int kQualityBoard[] = {48, 64, 96, 128}; // soundboard poles (dense fixed-pole bank)
+constexpr int kBoardPoleChoices[] = {0, 48, 64, 96, 128, 192, 256}; // kSysBoardPoles items (0: from the richness)
 constexpr int kMaxPhysModes = 2000;                // physical plate modes projected onto the poles
 constexpr int kAdmittanceModes = 200;              // physical modes summed exactly for the bridge admittance
 // resolved low board modes: damping raised to at least this share of the overlap with their neighbours
 // (sigma = share * pi * spacing; 1 = neighbours cross at -3 dB). Fills the anti-resonance notches between them
 // (25-35 dB deep before, absent in recordings) without smearing the lowest resonances into each other.
 constexpr double kLowModeOverlap = 0.35;
-// minimum modal overlap of the bridge admittance (string losses): kAdmOverlap at kAdmOverlapHz, ~f^1.5 below and ~f\n// above (constant modal density, constant loss factor: the overlap grows with frequency)
+// minimum modal overlap of the bridge admittance (string losses): kAdmOverlap at kAdmOverlapHz, ~f^1.5 below and ~f
+// above (constant modal density, constant loss factor: the overlap grows with frequency). Both overlaps scale with
+// "Modal overlap" (kBoardOverlap, 1 = these measured values).
 constexpr double kAdmOverlap = 0.7, kAdmOverlapHz = 500.0;
 // Calibration constants (see docs/PHYSICS.md "Calibration").
 // Real bridges are stiffer than the bare plate model (bridge + ribs + crown). At the former 0.05 the bridge loss was a
@@ -241,7 +244,16 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
     bd.physOmega.assign(static_cast<size_t>(J), 0.0f);
     bd.physSigma.assign(static_cast<size_t>(J), 0.0f);
     bd.physRad.assign(static_cast<size_t>(J), 0.0f);
+    bd.physMono.assign(static_cast<size_t>(J), 0.0f);
     std::vector<double> sigJ(static_cast<size_t>(J)), volJ(static_cast<size_t>(J));
+    // Outline irregularity: a grand's board is a bent, tapering outline with a cut-off bass corner, not a rectangle.
+    // On the rectangle only odd-odd modes displace net volume; the dipole (odd-even) and quadrupole (even-even) modes
+    // cancel themselves and radiate ~k^4 / k^6 - the reason the bass's second and third partials (55-150 Hz) radiated
+    // ~10 dB under a real board's. An irregular outline leaves every mode a net volume of the order of an odd-odd mode
+    // of the same indices, with a sign set by where the outline cuts it (fixed pseudo-random here): volume
+    // eps (2 / m pi)(2 / n pi) A, i.e. a monopole of efficiency eps^2 sigma_11(f) / (m n)^2 (volume^2 scaling).
+    const double outline = std::clamp(P(kBoardOutline), 0.0, 1.0);
+    const double overlapScale = std::clamp(P(kBoardOverlap), 0.1, 10.0);
     std::vector<std::array<double, kNumSegments>> phiJ(static_cast<size_t>(J));
     for (int j = 0; j < J; ++j)
     {
@@ -253,10 +265,27 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
         bd.physN[u] = static_cast<int16_t>(pm.n);
         bd.physOmega[u] = static_cast<float>(2.0 * kPi * pm.f);
         const bool oddOdd = (pm.m & 1) && (pm.n & 1);
-        volJ[u] = oddOdd ? ps.width * ps.length * (2.0 / (pm.m * kPi)) * (2.0 / (pm.n * kPi)) : 0.0;
+        const double vol11 = ps.width * ps.length * (2.0 / (pm.m * kPi)) * (2.0 / (pm.n * kPi));
+        double effRect = radiationEfficiency(pm.m, pm.n, pm.f, ps.width, ps.length, fc);
+        if (oddOdd)
+            volJ[u] = vol11;
+        else
+        {
+            // Only below ~500 Hz, where the rectangle's own efficiency is far below the added monopole's; above, the
+            // band-average edge / corner radiation already holds every mode alike (and a monopole moment there would
+            // only reshuffle the grid poles' directivity).
+            const double fade = std::clamp((500.0 - pm.f) / 200.0, 0.0, 1.0);
+            const double sgn = hashUnit(static_cast<uint32_t>(pm.m * 257 + pm.n), 4093u) >= 0.0 ? 1.0 : -1.0;
+            const double eps = outline * fade;
+            volJ[u] = eps * sgn * vol11;
+            bd.physMono[u] = static_cast<float>(eps * sgn * (4.0 / (pm.m * kPi)) * (4.0 / (pm.n * kPi)));
+            // the same field as a share of the odd-odd mode's: adds in power
+            if (eps > 0.0)
+                effRect += eps * eps * radiationEfficiency(1, 1, pm.f, ps.width, ps.length, fc) / (double(pm.m) * pm.m * pm.n * pm.n);
+        }
         // radiation efficiency at the mode's own frequency (radiationEfficiency: Wallace's exact baffled-plate integral
         // for the low modes, the edge / corner average above), times the open underside's short circuit
-        const double eff = radiationEfficiency(pm.m, pm.n, pm.f, ps.width, ps.length, fc) * shortCircuit(pm.f, ps.width, ps.length);
+        const double eff = std::min(effRect, 1.5) * shortCircuit(pm.f, ps.width, ps.length);
         bd.physRad[u] = static_cast<float>(std::sqrt(eff));
         for (int g = 0; g < kNumSegments; ++g) phiJ[u][static_cast<size_t>(g)] = std::sin(pm.m * kPi * bd.segX[g]) * std::sin(pm.n * kPi * bd.segY[g]);
     }
@@ -288,7 +317,8 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
     //      half-overlap with their neighbours so that no deep anti-resonance notches open between them. Above the
     //      crossover (local mode spacing below the grid spacing) the poles are log-spaced, damped as much as their
     //      spacing (neighbours cross at -3 dB), never less than the physical damping.
-    const int K = std::min(kQualityBoard[quality], kMaxBoardModes);
+    const int polesSel = std::clamp(static_cast<int>(P(kSysBoardPoles)), 0, static_cast<int>(std::size(kBoardPoleChoices)) - 1);
+    const int K = std::min(polesSel > 0 ? kBoardPoleChoices[polesSel] : kQualityBoard[quality], kMaxBoardModes);
     const double fTopGrid = std::max(std::min(0.92 * fMax, plate.back().f), 4.0 * plate.front().f);
     auto localSpacing = [&](int j) { // Hz, mean spacing of the physical modes around j
         const int ja = std::max(0, j - 2), jb = std::min(J - 1, j + 2);
@@ -320,7 +350,7 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
         if (k < Klow)
         {
             f = plate[static_cast<size_t>(k)].f;
-            sig = std::max(sigJ[static_cast<size_t>(k)], kLowModeOverlap * kPi * localSpacing(k));
+            sig = std::max(sigJ[static_cast<size_t>(k)], overlapScale * kLowModeOverlap * kPi * localSpacing(k));
         }
         else
         {
@@ -567,7 +597,8 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
     std::vector<double> admC(static_cast<size_t>(kNumSegments * Jadm)), admW2(static_cast<size_t>(Jadm)), admS2(static_cast<size_t>(Jadm));
     // Modal overlap: the rectangular plate's modes are sparser and (at the default loss) sharper than a real board's,
     // whose outline, ribs, bridges and rim split and spread them (measured overlap rises to ~0.7 by ~500 Hz, Ege,
-    // Boutillon & Rebillat 2013, at a ~2 % loss factor and a near-constant modal density, so it keeps growing ~f). With\n    // the bare plate's Q ~100 peaks a partial that landed on one got a 5-10x bridge
+    // Boutillon & Rebillat 2013, at a ~2 % loss factor and a near-constant modal density, so it keeps growing ~f). With
+    // the bare plate's Q ~100 peaks a partial that landed on one got a 5-10x bridge
     // loss (F5's fundamental: 1.9 /s against ~0.17 for its neighbours): that note plucked and died while the next rang
     // on - the register-dependent twang that moved when the board's size or density moved the modes. Each admittance
     // mode is therefore damped to at least that overlap (sigma >= overlap pi spacing); the low bass stays exact.
@@ -575,7 +606,7 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
     {
         const double fj = plate[static_cast<size_t>(j)].f;
         const double rf = fj / kAdmOverlapHz;
-        const double overlap = kAdmOverlap * (rf < 1.0 ? rf * std::sqrt(rf) : rf);
+        const double overlap = overlapScale * kAdmOverlap * (rf < 1.0 ? rf * std::sqrt(rf) : rf);
         admW2[static_cast<size_t>(j)] = static_cast<double>(bd.physOmega[static_cast<size_t>(j)]) * bd.physOmega[static_cast<size_t>(j)];
         admS2[static_cast<size_t>(j)] = 2.0 * std::max(sigJ[static_cast<size_t>(j)], overlap * kPi * localSpacing(j));
         for (int g = 0; g < kNumSegments; ++g)

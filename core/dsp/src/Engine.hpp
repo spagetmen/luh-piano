@@ -151,13 +151,20 @@ private:
     // Sympathetic resonators of all keys in one structure-of-arrays, grouped by bridge segment: each segment
     // is one contiguous SIMD run driven by that segment's bridge acceleration, and its summed output is the
     // segment's force on board B. Keys that are damped or already struck get zero input gain.
+    // z is the string's response *relative to itself with the damper down* (w, poles q): a damped string reacts
+    // on the bridge off resonance just like an open one, so lifting the dampers adds only the resonant part
+    // (computing the open strings' full response made every pedal press an instant broadband step).
     static constexpr int kSympCap = kNumKeys * kMaxSympModes;
     struct SympSoA
     {
         alignas(32) float zr[kSympCap];
         alignas(32) float zi[kSympCap];
+        alignas(32) float wr[kSympCap]; ///< the same string with its damper down
+        alignas(32) float wi[kSympCap];
         alignas(32) float pr[kSympCap];
         alignas(32) float pi[kSympCap];
+        alignas(32) float qr[kSympCap]; ///< damper-down poles (0 for undamped strings: z is then the full response)
+        alignas(32) float qi[kSympCap];
         alignas(32) float in[kSympCap];
         alignas(32) float out[kSympCap];
         alignas(32) float outTgt[kSympCap]; ///< the current design's output weights (out glides there after a swap)

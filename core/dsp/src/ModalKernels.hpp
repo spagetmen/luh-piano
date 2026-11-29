@@ -100,6 +100,50 @@ inline float rotate(float* __restrict zr, float* __restrict zi, const float* __r
 #endif
 }
 
+/** A mode relative to a reference copy of itself with poles q (same input): x = w + drive * in, w <- q x,
+ *  z <- p (z + x) - w. z is then (response with p) - (response with q); returns sum(out * Im z). */
+inline float rotateRel(float* __restrict zr, float* __restrict zi, float* __restrict wr, float* __restrict wi,
+                       const float* __restrict pr, const float* __restrict pi, const float* __restrict qr, const float* __restrict qi,
+                       const float* __restrict in, float drive, const float* __restrict out, int n)
+{
+#if SIM_SIMD_AVX
+    __m256 acc = _mm256_setzero_ps();
+    const __m256 d = _mm256_set1_ps(drive);
+    for (int k = 0; k < n; k += 8)
+    {
+        const __m256 xr = _mm256_add_ps(_mm256_loadu_ps(wr + k), _mm256_mul_ps(d, _mm256_loadu_ps(in + k)));
+        const __m256 xi = _mm256_loadu_ps(wi + k);
+        const __m256 c = _mm256_loadu_ps(qr + k), s = _mm256_loadu_ps(qi + k);
+        const __m256 nwr = _mm256_sub_ps(_mm256_mul_ps(c, xr), _mm256_mul_ps(s, xi));
+        const __m256 nwi = _mm256_add_ps(_mm256_mul_ps(s, xr), _mm256_mul_ps(c, xi));
+        _mm256_storeu_ps(wr + k, nwr);
+        _mm256_storeu_ps(wi + k, nwi);
+        const __m256 yr = _mm256_add_ps(_mm256_loadu_ps(zr + k), xr), yi = _mm256_add_ps(_mm256_loadu_ps(zi + k), xi);
+        const __m256 a = _mm256_loadu_ps(pr + k), b = _mm256_loadu_ps(pi + k);
+        const __m256 nr = _mm256_sub_ps(_mm256_sub_ps(_mm256_mul_ps(a, yr), _mm256_mul_ps(b, yi)), nwr);
+        const __m256 ni = _mm256_sub_ps(_mm256_add_ps(_mm256_mul_ps(b, yr), _mm256_mul_ps(a, yi)), nwi);
+        _mm256_storeu_ps(zr + k, nr);
+        _mm256_storeu_ps(zi + k, ni);
+        acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(out + k), ni));
+    }
+    return hsum(acc);
+#else
+    float acc = 0.0f;
+    for (int k = 0; k < n; ++k)
+    {
+        const float xr = wr[k] + drive * in[k], xi = wi[k];
+        const float nwr = qr[k] * xr - qi[k] * xi, nwi = qi[k] * xr + qr[k] * xi;
+        wr[k] = nwr;
+        wi[k] = nwi;
+        const float yr = zr[k] + xr, yi = zi[k] + xi;
+        zr[k] = pr[k] * yr - pi[k] * yi - nwr;
+        zi[k] = pi[k] * yr + pr[k] * yi - nwi;
+        acc += out[k] * zi[k];
+    }
+    return acc;
+#endif
+}
+
 /** rotate() with a blend of two input arrays: z <- p (z + a * in0 + b * in1); returns sum(out * Im z). */
 inline float rotate2(float* __restrict zr, float* __restrict zi, const float* __restrict pr, const float* __restrict pi,
                      const float* __restrict in0, float a, const float* __restrict in1, float b, const float* __restrict out, int n)
