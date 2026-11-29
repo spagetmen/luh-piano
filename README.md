@@ -97,7 +97,8 @@ Legend: **yes** implemented, **approx** simplified model, **no** not implemented
 | Body | orthotropic board (E_L, E_R, G, rho, eta), thickness + taper, ribs, crown + downbearing | yes |
 | | dense fixed-pole board (Bank): resolved low modes + log grid fitted to ~1400 physical modes, overlapping poles | yes |
 | | rim rigidity / absorption, wood/rim/plate macros | yes |
-| | bridge mass, bass bridge decoupling, pin angle, admittance -> string decay | yes |
+| | radiation efficiency per mode (Wallace's exact baffled-plate integral for the low modes), open-underside short circuit, monopole as volume acceleration | yes |
+| | bridge mass, bass bridge decoupling, pin angle, admittance -> string decay (measured modal overlap, strong-coupling limit) | yes |
 | | iron plate ring, Helmholtz cavity with lid | yes |
 | | rib species / cut-off bar geometry, FEM | no |
 | Tuning | temperaments (exact comma fractions), key, A4 | yes |
@@ -105,7 +106,7 @@ Legend: **yes** implemented, **approx** simplified model, **no** not implemented
 | | Scala .scl / .kbm, per-key offsets | yes |
 | | MTS-ESP | no (needs the MTS-ESP client library; would live in the engine, not the adapters) |
 | Mics / room | 4 mics: xyz, aim, polar pattern (named patterns menu, continuous for automation), gain/pan, delay alignment | yes |
-| | "Air (multipole)" mic type (default): 6 board multipoles at one phase centre, one interpolated delay (no combing when moving a mic), air absorption, lid shadow; "Air (image paths)": supersonic shapes under the mic + direct / lid / floor paths with mirror-image receivers; both: evanescent near field and a direct field per bridge segment (per-note localisation and arrival time) | yes |
+| | "Air (multipole)" mic type (default): 6 board multipoles at one phase centre, one interpolated delay (no combing when moving a mic), air absorption, lid shadow; "Air (image paths)": supersonic shapes under the mic + direct / lid / floor paths with mirror-image receivers; both: evanescent near field, a direct field per bridge segment (per-note localisation and arrival time) and, for mics further out, the board's higher-order directivity (spaced pairs decorrelate) | yes |
 | | polar patterns shape direction (per arrival), proximity bass of the gradient part (physical 1/(kd) shelf) and diffuse room pickup | yes |
 | | mic positions relative to the instrument (follow the soundboard scale); plan / side views with zoom and pan | yes |
 | | per-mic and room output routing (Main + 5 stereo aux outputs; unconnected aux plays on Main) | yes |
@@ -143,12 +144,13 @@ Luh Piano is free and stays free. If it is useful to you, you can support its de
 
 ## Status
 
-* `sim_tests`: 54 engine/model tests (pitch within 0.5 cent, temperaments to 0.001 cent, Scala, flageolet dampers,
+* `sim_tests`: 55 engine/model tests (pitch within 0.5 cent, temperaments to 0.001 cent, Scala, flageolet dampers,
   bit-exact offline rendering incl. internal-rate resampling, no audio-thread allocations, seamless model swaps,
   body EQ, polyphony limit, MIDI map, stale-mic regression, presets).
 * Steinberg validator: 47/47, extensive 537/537. `vst3_host_test`: all passed (audio, MIDI incl. CC64 through the
   controller proxies, automation, programs, state, PresetFile round trip, editor attached to a native window).
-* 10-note chord with the pedal down: about 15 % of one core (AVX2, 48 kHz); a 96 kHz session costs the same with the
+* 10-note chord with the pedal down: about 15 % of one core (AVX2, 48 kHz; the low bass's per-key partial budget adds
+  ~10 % to that when the chord has bass notes); a 96 kHz session costs the same with the
   default internal rate (about 30 % at full rate).
 * `sim_editor_snapshot` writes a PNG of every editor page and settings tab for review.
 

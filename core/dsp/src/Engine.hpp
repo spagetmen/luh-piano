@@ -259,6 +259,7 @@ private:
         float lidLeak = 1.0f, lidLeakTgt = 1.0f; ///< smoothed per sample (an occlusion switch must not click)
         /// Image paths: the lid / floor reflections, each the signal of its own image receiver (reflWRe_), on its own line
         std::vector<float> refl[2];
+        float mono[3] {}; ///< image paths: each receiver's weight of the shared (differentiated) monopole signal
         float diffuse = 1.0f; ///< room send: diffuse-field sensitivity of the pattern, relative to a cardioid
         bool snap = true; ///< jump to the computed delays / gains instead of gliding there (after a reset or silence)
         bool dormant = true; ///< off and faded out: line and filters cleared, nothing computed
@@ -283,14 +284,20 @@ private:
     bool directLive_ = false; ///< some segment's line still holds force
     float directField(int m); ///< mic m's direct bridge field for the current sample (Pa)
     // Air (modal): board pole velocities projected on the multipoles (Pa at 1 m, per pole), shared by every modal
-    // mic; dipole / quadrupole high-pass states (radiation efficiency), computed only while a modal mic plays
+    // mic, computed only while a modal mic plays. The monopole weights are divided by the pole's frequency (x the
+    // reference) and the summed monopole is differentiated: its pressure follows the volume acceleration (monoPrev_).
     alignas(32) float mpRe_[kMultipoles][kMaxBoardModes] {}, mpIm_[kMultipoles][kMaxBoardModes] {};
     /// the same from the subsonic modes only (image-path mics take the supersonic ones from the shapes under the mic)
     float mpSubRe_[kMultipoles][kMaxBoardModes] {}, mpSubIm_[kMultipoles][kMaxBoardModes] {};
-    float mpHp_[kMultipoles] {};
-    float mpHpCoef1_ = 0, mpHpCoef2_ = 0;
+    // per-pole multipole vectors (Pa at 1 m, without the pole velocity mapping: grid poles are evaluated per mic) and
+    // their direction-averaged rms (the higher-order field's level), all modes / subsonic ones (Engine.cpp)
+    float mpVec_[kMultipoles][kMaxBoardModes] {}, mpVecSub_[kMultipoles][kMaxBoardModes] {};
+    float mpRand_[kMaxBoardModes] {}, mpRandSub_[kMaxBoardModes] {};
     bool mpDirty_ = true;
     bool modalLive_ = false;
+    bool imageLive_ = false; ///< an image-path mic plays (its shared monopole is computed)
+    float monoPrev_ = 0.0f, monoSubPrev_ = 0.0f; ///< last monopole samples (multipole mics / image-path mics)
+    float monoDiff_ = 1.0f;                     ///< sr / (2 pi kMonoRefHz)
     void updateMultipoles();
     double lidCache_[4] {};
     double micRef_[2] {-1.0, -1.0}; ///< mean air-mic position on the board (coherent low-frequency field)

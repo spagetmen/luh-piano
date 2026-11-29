@@ -33,6 +33,8 @@ constexpr int kAdmittanceModes = 200;              // physical modes summed exac
 // (sigma = share * pi * spacing; 1 = neighbours cross at -3 dB). Fills the anti-resonance notches between them
 // (25-35 dB deep before, absent in recordings) without smearing the lowest resonances into each other.
 constexpr double kLowModeOverlap = 0.35;
+// minimum modal overlap of the bridge admittance (string losses): kAdmOverlap at kAdmOverlapHz, ~f^1.5 below and ~f\n// above (constant modal density, constant loss factor: the overlap grows with frequency)
+constexpr double kAdmOverlap = 0.7, kAdmOverlapHz = 500.0;
 // Calibration constants (see docs/PHYSICS.md "Calibration").
 // Real bridges are stiffer than the bare plate model (bridge + ribs + crown). At the former 0.05 the bridge loss was a
 // small share of the intrinsic losses (C4 partial 1: 0.09 of 0.45 /s), so in-phase and out-of-phase unison motion
@@ -65,6 +67,57 @@ constexpr PrepTraits kPrep[] = {
     {0.3, 90.0, 0.0, 0.0}, {0.2, 55.0, 0.0, 0.0}, {1.0, 2.5, 0.25, 4e4}, {0.6, 4.0, 0.12, 8e4},
     {0.02, 7.0, 0.05, 6e3}, {0.5, 32.0, 0.0, 0.0}, {0.8, 1.5, 0.15, 6e4},
 };
+
+// Radiation efficiency of plate mode (m, n) of an a x b simply supported baffled plate at frequency f (fc: coincidence).
+// Low modes: Wallace's (1972) exact far-field integral
+//   sigma = 64 k^2 a b / (pi^6 m^2 n^2) int_0^pi/2 int_0^pi/2 [F_m(alpha) F_n(beta)]^2 sin(theta) dtheta dphi,
+//   F_q(x) = {cos, sin}(x / 2) / ((x / (q pi))^2 - 1) for odd / even q, alpha = k a sin(theta) cos(phi),
+//   beta = k b sin(theta) sin(phi),
+// which tends to 32 k^2 a b / (pi^5 m^2 n^2) for odd-odd modes (net volume), ~k^4 for odd-even (dipoles), ~k^6 for
+// even-even (quadrupoles). The former model gave every mode (f / fc)^2 plus a fixed monopole floor for odd-odd ones:
+// the (1, 1) mode at ~38 Hz was over-efficient and the dipole modes between it and ~150 Hz 8-10x too weak (a 20 dB hole
+// at 55-90 Hz in the radiated bass). Above ~500 Hz the integrand oscillates fast; there the band-average edge / corner
+// regime (f / fc)^2 / (1 + (f / fc)^2) (close to Maidanik's average) takes over, blended over 300-500 Hz.
+double radiationEfficiency(int m, int n, double f, double a, double b, double fc)
+{
+    const double r2 = (f / fc) * (f / fc);
+    const double hi = r2 / (1.0 + r2);
+    constexpr double fA = 300.0, fB = 500.0;
+    if (f >= fB) return hi;
+    const double k = 2.0 * kPi * f / kSpeedOfSound;
+    auto F = [](int q, double x) {
+        const double qp = q * kPi, den = (x / qp) * (x / qp) - 1.0;
+        if (std::abs(den) < 1e-6) return (q & 1) ? -std::sin(0.5 * qp) * 0.25 * qp : std::cos(0.5 * qp) * 0.25 * qp; // removable
+        return ((q & 1) ? std::cos(0.5 * x) : std::sin(0.5 * x)) / den;
+    };
+    constexpr int N = 48;
+    const double h = 0.5 * kPi / N;
+    double sum = 0.0;
+    for (int it = 0; it < N; ++it)
+    {
+        const double th = (it + 0.5) * h, st = std::sin(th);
+        for (int ip = 0; ip < N; ++ip)
+        {
+            const double ph = (ip + 0.5) * h;
+            const double v = F(m, k * a * st * std::cos(ph)) * F(n, k * b * st * std::sin(ph));
+            sum += v * v * st;
+        }
+    }
+    const double low = std::min(1.5, 64.0 * k * k * a * b / (std::pow(kPi, 6) * m * m * n * n) * sum * h * h);
+    if (f <= fA) return low;
+    const double t = (f - fA) / (fB - fA), s = t * t * (3.0 - 2.0 * t);
+    return (1.0 - s) * low + s * hi;
+}
+
+// The board of a grand is open underneath: at long wavelengths the anti-phase underside radiation reaches the top
+// around the rim and cancels part of the field (acoustic short circuit, ~(k d)^2 in power for k d << 1), d ~ half the
+// board's size. The reason a low A0-D1 fundamental is weak in recordings although the bridge drives it fully.
+double shortCircuit(double f, double a, double b)
+{
+    const double fsc = kSpeedOfSound / (2.0 * kPi * 0.5 * std::sqrt(a * b));
+    const double x2 = (f / fsc) * (f / fsc);
+    return x2 / (1.0 + x2);
+}
 
 void sizeBank(StringBank& b, int modes)
 {
@@ -201,11 +254,9 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
         bd.physOmega[u] = static_cast<float>(2.0 * kPi * pm.f);
         const bool oddOdd = (pm.m & 1) && (pm.n & 1);
         volJ[u] = oddOdd ? ps.width * ps.length * (2.0 / (pm.m * kPi)) * (2.0 / (pm.n * kPi)) : 0.0;
-        // radiation efficiency of a baffled plate mode: ~ (f/fc)^2 below coincidence, 1 above; odd-odd
-        // (net volume displacement) modes keep a monopole floor
-        const double r2 = (pm.f / fc) * (pm.f / fc);
-        double eff = r2 / (1.0 + r2);
-        if (oddOdd) eff = std::max(eff, 0.15 / (pm.m * pm.n));
+        // radiation efficiency at the mode's own frequency (radiationEfficiency: Wallace's exact baffled-plate integral
+        // for the low modes, the edge / corner average above), times the open underside's short circuit
+        const double eff = radiationEfficiency(pm.m, pm.n, pm.f, ps.width, ps.length, fc) * shortCircuit(pm.f, ps.width, ps.length);
         bd.physRad[u] = static_cast<float>(std::sqrt(eff));
         for (int g = 0; g < kNumSegments; ++g) phiJ[u][static_cast<size_t>(g)] = std::sin(pm.m * kPi * bd.segX[g]) * std::sin(pm.n * kPi * bd.segY[g]);
     }
@@ -358,6 +409,30 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
             for (int g = 0; g < kNumSegments; ++g) segAcc[static_cast<size_t>(g) * bs + k] += c * phiJ[static_cast<size_t>(j)][static_cast<size_t>(g)];
             volAcc[k] += c * volJ[static_cast<size_t>(j)];
         }
+    // A grid pole stands for a band of modes: its drive from a bridge segment, sum_j c_kj phi_j(segment), is a sum of
+    // many pseudo-random-signed terms, so its power scattered around the expected (incoherent) sum_j c_kj^2 phi_j^2
+    // like noise: a quarter of the (segment, pole) pairs lay 10-50 dB low. One pole spans about a semitone, so a
+    // segment had semitone-wide holes for every note on it (treble fundamentals at 1.7-2.5 kHz 15-24 dB under their
+    // second partials at both mics: tinny notes in some registers, reshuffled whenever the board's size or density
+    // moved the modes). The band's drive is its expected power: each sum keeps its sign (overlapping poles still
+    // interfere, segments still differ in phase) and takes the expected magnitude. Single-mode poles are unchanged.
+    {
+        std::vector<double> expP(static_cast<size_t>(kNumSegments) * bs, 0.0);
+        for (int j = Klow; j < J; ++j)
+            for (int e = bd.physBegin[static_cast<size_t>(j)]; e < bd.physBegin[static_cast<size_t>(j) + 1]; ++e)
+            {
+                const size_t k = static_cast<size_t>(bd.mapPole[static_cast<size_t>(e)]);
+                const double c = bd.mapCoef[static_cast<size_t>(e)];
+                for (int g = 0; g < kNumSegments; ++g)
+                    expP[static_cast<size_t>(g) * bs + k] += c * c * phiJ[static_cast<size_t>(j)][static_cast<size_t>(g)] * phiJ[static_cast<size_t>(j)][static_cast<size_t>(g)];
+            }
+        for (int g = 0; g < kNumSegments; ++g)
+            for (int k = Klow; k < K; ++k)
+            {
+                double& a = segAcc[static_cast<size_t>(g) * bs + static_cast<size_t>(k)];
+                a = (a < 0.0 ? -1.0 : 1.0) * std::sqrt(expP[static_cast<size_t>(g) * bs + static_cast<size_t>(k)]);
+            }
+    }
     // Calibration against the exact modal sum (Bank fits his fixed-pole numerators to the target response; here the
     // shapes are fixed and one gain per pole is fitted). The statistical matching above assumes incoherent modes,
     // but with growing modal overlap the true response is partly coherent (it tends to the infinite plate's), and
@@ -367,7 +442,7 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
         constexpr int kPts = 8, kFreq = 6;
         const double pts[kPts][2] = {{0.37, 0.71}, {0.62, 0.33}, {0.21, 0.45}, {0.81, 0.58}, {0.48, 0.24}, {0.33, 0.88}, {0.67, 0.67}, {0.13, 0.19}};
         const int segs[kPts] = {1, 5, 9, 2, 7, 11, 3, 6};
-        std::vector<double> psiP(static_cast<size_t>(kPts) * bs, 0.0);
+        std::vector<double> psiP(static_cast<size_t>(kPts) * bs, 0.0), psiE(static_cast<size_t>(kPts) * bs, 0.0);
         std::vector<std::array<double, kPts>> psiJ(static_cast<size_t>(J));
         for (int j = 0; j < J; ++j)
             for (int p = 0; p < kPts; ++p)
@@ -375,7 +450,18 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
                 const double sh = std::sin(plate[static_cast<size_t>(j)].m * kPi * pts[p][0]) * std::sin(plate[static_cast<size_t>(j)].n * kPi * pts[p][1]);
                 psiJ[static_cast<size_t>(j)][static_cast<size_t>(p)] = sh;
                 for (int e = bd.physBegin[static_cast<size_t>(j)]; e < bd.physBegin[static_cast<size_t>(j) + 1]; ++e)
-                    psiP[static_cast<size_t>(p) * bs + static_cast<size_t>(bd.mapPole[static_cast<size_t>(e)])] += bd.mapCoef[static_cast<size_t>(e)] * sh;
+                {
+                    const size_t q = static_cast<size_t>(p) * bs + static_cast<size_t>(bd.mapPole[static_cast<size_t>(e)]);
+                    psiP[q] += bd.mapCoef[static_cast<size_t>(e)] * sh;
+                    psiE[q] += bd.mapCoef[static_cast<size_t>(e)] * bd.mapCoef[static_cast<size_t>(e)] * sh * sh;
+                }
+            }
+        // the board points as the engine's mic projections see them (band power, see the segment drives above)
+        for (int p = 0; p < kPts; ++p)
+            for (int k = Klow; k < K; ++k)
+            {
+                const size_t q = static_cast<size_t>(p) * bs + static_cast<size_t>(k);
+                psiP[q] = (psiP[q] < 0.0 ? -1.0 : 1.0) * std::sqrt(psiE[q]);
             }
         // i w / (wm^2 - w^2 + 2 i sm w), written out (std::complex division dominated the solve time)
         auto resp = [](double wm, double sm, double w) {
@@ -479,10 +565,19 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
     const double fTop = plate[static_cast<size_t>(Jadm - 1)].f;
     // per segment: phi^2 / M, wm^2 and 2 sm of the admittance modes, contiguous (this sum runs for every partial)
     std::vector<double> admC(static_cast<size_t>(kNumSegments * Jadm)), admW2(static_cast<size_t>(Jadm)), admS2(static_cast<size_t>(Jadm));
+    // Modal overlap: the rectangular plate's modes are sparser and (at the default loss) sharper than a real board's,
+    // whose outline, ribs, bridges and rim split and spread them (measured overlap rises to ~0.7 by ~500 Hz, Ege,
+    // Boutillon & Rebillat 2013, at a ~2 % loss factor and a near-constant modal density, so it keeps growing ~f). With\n    // the bare plate's Q ~100 peaks a partial that landed on one got a 5-10x bridge
+    // loss (F5's fundamental: 1.9 /s against ~0.17 for its neighbours): that note plucked and died while the next rang
+    // on - the register-dependent twang that moved when the board's size or density moved the modes. Each admittance
+    // mode is therefore damped to at least that overlap (sigma >= overlap pi spacing); the low bass stays exact.
     for (int j = 0; j < Jadm; ++j)
     {
+        const double fj = plate[static_cast<size_t>(j)].f;
+        const double rf = fj / kAdmOverlapHz;
+        const double overlap = kAdmOverlap * (rf < 1.0 ? rf * std::sqrt(rf) : rf);
         admW2[static_cast<size_t>(j)] = static_cast<double>(bd.physOmega[static_cast<size_t>(j)]) * bd.physOmega[static_cast<size_t>(j)];
-        admS2[static_cast<size_t>(j)] = 2.0 * sigJ[static_cast<size_t>(j)];
+        admS2[static_cast<size_t>(j)] = 2.0 * std::max(sigJ[static_cast<size_t>(j)], overlap * kPi * localSpacing(j));
         for (int g = 0; g < kNumSegments; ++g)
         {
             const double ph = phiJ[static_cast<size_t>(j)][static_cast<size_t>(g)];
@@ -503,10 +598,65 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
         const double f = w / (2.0 * kPi);
         return std::complex<double>(re + Yinf * (f * f / (f * f + fTop * fTop)), im);
     };
-    // the bridge mass in series with the plate: the fraction of the bare-plate motion left at the bridge
-    auto admittance = [&](int g, double w) {
-        const std::complex<double> Yp = plateAdmittance(g, w);
-        return Yp / (1.0 + std::complex<double>(0.0, w * bridgeMass) * Yp);
+    // The bridge mass: the fraction of the bare-plate motion left at the bridge. It acts against the board's average
+    // admittance (smoothed over the modes, below): a smooth mass-law factor |1 + i w m Y_smooth|^-2. A lumped mass in
+    // series with the exact modal sum, Y / (1 + i w m Y), resonated with the plate's spring-like reactance below every
+    // mode (w m Im Y -> 1): sharp 5-10x peaks of Re Y between modes (F5: 3.3e-3 against 6.6e-4 for the bare plate),
+    // so single notes drew a large bridge loss, plucked and died fast (the register-dependent treble twang). The real
+    // bridge is glued along the board; its mass is part of the board's modes, not a resonator on each of them.
+    // The smooth admittance: the modal sum with every mode broadened to ~+-10 % (Q ~ 5), tabulated per segment on a
+    // log grid. Its reactance is the board's average (spring-like low, mass-like high, where it adds to the bridge mass).
+    constexpr int kSmoothPts = 192;
+    constexpr double kSmoothLo = 15.0, kSmoothHi = 24000.0;
+    const double smoothStep = std::log(kSmoothHi / kSmoothLo) / (kSmoothPts - 1);
+    std::vector<std::complex<double>> smoothY(static_cast<size_t>(kNumSegments * kSmoothPts));
+    for (int q = 0; q < kSmoothPts; ++q)
+    {
+        const double f = kSmoothLo * std::exp(smoothStep * q), w = 2.0 * kPi * f, w2 = w * w;
+        for (int g = 0; g < kNumSegments; ++g)
+        {
+            double re = 0.0, im = 0.0;
+            const double* c = &admC[static_cast<size_t>(g * Jadm)];
+            for (int j = 0; j < Jadm; ++j)
+            {
+                const double sj = std::max(0.5 * admS2[static_cast<size_t>(j)], 0.1 * bd.physOmega[static_cast<size_t>(j)]);
+                const double a = admW2[static_cast<size_t>(j)] - w2, b = 2.0 * sj * w, d = c[j] * w / (a * a + b * b);
+                re += b * d;
+                im += a * d;
+            }
+            smoothY[static_cast<size_t>(g * kSmoothPts + q)] = std::complex<double>(re + Yinf * (f * f / (f * f + fTop * fTop)), im);
+        }
+    }
+    // (power factor: Re Y' = Re Y / |1 + i w m Y_smooth|^2 for the series mass)
+    auto massFactor = [&](int g, double w) {
+        const double u = std::clamp(std::log(w / (2.0 * kPi * kSmoothLo)) / smoothStep, 0.0, kSmoothPts - 1.001);
+        const int q = static_cast<int>(u);
+        const double fr = u - q;
+        const std::complex<double> Ys = (1.0 - fr) * smoothY[static_cast<size_t>(g * kSmoothPts + q)] + fr * smoothY[static_cast<size_t>(g * kSmoothPts + q + 1)];
+        return 1.0 / std::norm(1.0 + std::complex<double>(0.0, w * bridgeMass) * Ys);
+    };
+    auto admittance = [&](int g, double w) { return plateAdmittance(g, w) * massFactor(g, w); };
+    // Effective resistive admittance for a string partial whose bridge loss is K Re Y (K = 2 f0 Z0 x coupling). The
+    // bridge loss is a weak-coupling result: each board mode j adds s_j = K Re Y_j. Once s_j approaches the mode's own
+    // damping, string partial and board mode are strongly coupled - they split into two normal modes that beat and
+    // decay together, neither faster than (sigma_s + sigma_j) / 2 (the slower of two coupled resonators at equal
+    // tuning: sigma_j / 2 (1 - sqrt(1 - 4 s / sigma_j))). Unsaturated, F#2's fundamental on the (2, 2) mode drew
+    // 8.6 /s from a mode damped at 4.7 /s (a dead note).
+    auto bridgeResistance = [&](int g, double w, double K) {
+        const double mf = massFactor(g, w);
+        if (K <= 0.0) return admittance(g, w).real();
+        double sum = 0.0;
+        const double* c = &admC[static_cast<size_t>(g * Jadm)];
+        const double w2 = w * w;
+        for (int j = 0; j < Jadm; ++j)
+        {
+            const double a = admW2[static_cast<size_t>(j)] - w2, b = admS2[static_cast<size_t>(j)] * w;
+            const double s = K * mf * c[j] * w * b / (a * a + b * b), sj = 0.5 * admS2[static_cast<size_t>(j)];
+            if (s < 0.01 * sj) sum += s * (1.0 + s / sj); // series of the exact form (the common case)
+            else sum += s < 0.25 * sj ? 0.5 * sj * (1.0 - std::sqrt(1.0 - 4.0 * s / sj)) : 0.5 * sj;
+        }
+        const double f = w / (2.0 * kPi);
+        return sum / K + Yinf * (f * f / (f * f + fTop * fTop)) * mf;
     };
     // the drive-point admittance of the pole board the engine runs (what the sympathetic strings are driven through)
     auto poleAdmittance = [&](int g, double w) {
@@ -644,6 +794,18 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
         const double strikeXi = std::clamp(strikeBase + strikeTilt * (k - 44) / 44.0 + keymap(kMapStrike, note, 0.0f), 0.01, 0.99);
         const double wNarrow = contactW / L, wWide = (contactW + 0.015 * flatten) / L;
         const bool wound = w.wrapDiameter > 0.0;
+        // Air (viscous) drag is a force per unit length ~ the outer diameter, so its decay rate goes as diameter / mass
+        // per length. "Air damping" is the plain wires' value; a wound string gets it times (D / d_core) (mu_core / mu)
+        // against its own bare core (continuous at the wound break; D1, 4.7 mm over a 1.54 mm core, 0.12 kg/m: ~0.36).
+        // The same rate for every string gave the bass a ~10 s T60 ceiling (D1 partial 1: 0.5 of 0.7 /s), while
+        // recorded low-bass fundamentals ring 20-30 s.
+        double airDampKey = airDamp;
+        if (isString && wound)
+        {
+            const double outerD = w.coreDiameter + 2.0 * w.wrapDiameter;
+            const double muCore = w.coreDensity * kPi * 0.25 * w.coreDiameter * w.coreDiameter;
+            airDampKey *= std::min(1.0, outerD / w.coreDiameter * muCore / sp.mu);
+        }
         const double wrapFrac = wound ? std::min(1.0, w.wrapDiameter / (w.coreDiameter * std::max(wrapRatio, 0.05))) : 0.0;
 
         // damper geometry: wedge on multi-string bass/tenor, flat on the treble
@@ -663,9 +825,12 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
         };
         const double S1 = std::max(damperShape(1), 0.05);
 
-        // count modes below the band limit
+        // count modes below the band limit. The richness budget is per key (strings x partials): single and bichord
+        // bass strings get the partials a trichord would use (up to kMaxModes), so the low bass is not cut off at
+        // 64 x f1 (~2.4 kHz for D1: its partials reach the bridge almost undiminished far above that).
+        const int keyModes = std::min(kMaxModes, maxModes * kMaxStrings / std::max(1, strings));
         int modes = 0;
-        for (int n = 1; n <= maxModes; ++n)
+        for (int n = 1; n <= keyModes; ++n)
         {
             if (p1 * modeRatio(vib, n, sp.B) * polSplit >= fMax) break;
             modes = n;
@@ -734,13 +899,13 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
                     const double vert = pol == 0 ? ct : -st;  // vertical component of this eigen-mode
                     const double horiz = pol == 0 ? st : ct;  // horizontal component
                     // losses
-                    const std::complex<double> Y = admittance(kd.segment, om);
                     // Bridge loss: each string's own share (load 1); the other unison strings' share is the explicit
                     // coupling below (bridgeW), so in-phase and out-of-phase unison motion decay differently.
                     const double loadV = 1.0, loadH = 0.05 + 0.5 * pinCoupling * pinCoupling;
                     const double unisonLoad = vert * vert * loadV + horiz * horiz * loadH;
-                    const double sigmaBridge = 2.0 * f0 * Z0 * std::max(Y.real(), 0.0) * coupling;
-                    double sigma = airDamp + 0.5 * coreLoss * om + hf * om * om + wrapFriction * wrapFrac * kWrapLoss * om * om
+                    const double Kb = 2.0 * f0 * Z0 * coupling;
+                    const double sigmaBridge = Kb * std::max(bridgeResistance(kd.segment, om, Kb), 0.0);
+                    double sigma = airDampKey + 0.5 * coreLoss * om + hf * om * om + wrapFriction * wrapFrac * kWrapLoss * om * om
                                    + sigmaBridge * unisonLoad + (1.0 - agraffe) * 0.15;
                     b.bridgeW[i] = strings > 1 ? static_cast<float>(std::sqrt(T * sigmaBridge) * vert) : 0.0f;
                     b.sigmaB[i] = static_cast<float>(sigmaBridge * unisonLoad);
@@ -829,7 +994,7 @@ void buildDesign(const DesignInput& in, PianoDesign& D)
             const double kn = modeWavenumber(vib, n);
             const std::complex<double> Yl = admittance(kd.segment, b.omega[i]);
             const double Yp = std::max(std::abs(poleAdmittance(kd.segment, b.omega[i])), 0.05 * std::abs(Yl));
-            const double bridgeScale = coupling * std::max(Yl.real(), 0.0) / std::max(Yp, 1e-12);
+            const double bridgeScale = coupling * std::max(bridgeResistance(kd.segment, b.omega[i], 2.0 * f0 * Z0 * coupling), 0.0) / std::max(Yp, 1e-12);
             sb.in[i] = static_cast<float>(T * 2.0 * ((n & 1) ? -1.0 : 1.0) / (kn * b.omega[i]) * bridgeScale);
             sb.out[i] = b.out[i] * static_cast<float>(strings);
             sb.loadNum[i] = static_cast<float>(strings) * b.sigmaB[i];

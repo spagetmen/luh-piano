@@ -72,9 +72,11 @@ constexpr int kOutGlideSteps = 16;      // control periods (~10 ms) for string o
 float onePoleCoef(double fc, double sr) { return static_cast<float>(std::exp(-2.0 * kPi * std::min(fc, 0.45 * sr) / sr)); }
 
 // Air (modal) microphone (see updateMultipoles / updateMics)
-constexpr double kModalDipoleHz = 120.0;  // radiation-efficiency high-pass of the dipoles
-constexpr double kModalQuadHz = 280.0;    // .. and of the quadrupoles
 constexpr double kModalMinDist = 0.08;    // m
+// Higher-order (beyond quadrupole) share of a grid pole's far field: kHighOrderShare x^2 / (1 + x^2) d^4 / (1 + d^4),
+// x = f / kHighOrderHz, d = distance / kHighOrderDist (at board scale 1), see highOrderShare / highOrderField. Close to the\n// board (d << 1) the near and direct fields carry the geometry and a mic over the centre sees little of most poles'\n// multipoles: there even a 2 % random share scattered the pair's level differences.
+constexpr double kHighOrderShare = 0.5, kHighOrderHz = 300.0, kHighOrderReach = 1.5, kHighOrderDist = 1.5;
+constexpr double kMonoRefHz = 100.0; // reference of the monopole's differentiation (gain 1 at this frequency)
 // Far-field level: each mode's multipole power equals the image-path mic's radiated term averaged over directions.
 constexpr double kModalLevel = 1.0;
 constexpr double kModalNear = 1.0; // evanescent near field (both air types compute it the same way)
@@ -110,6 +112,40 @@ double supersonicShare(const BoardDesign& bd, int j)
 {
     const double t = std::clamp((1.0 - modeMach(bd, j)) / 0.15, 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
+}
+
+/** Share of a grid pole's far-field power in the higher orders at a receiver d metres from the board centre (a far-field\n *  effect: ~1 % for the default close pair, ~70 % for a pair 2 m away). */
+double highOrderShare(double f, double d, double ms)
+{
+    const double x = f * ms / kHighOrderHz, dn = d / (kHighOrderDist * ms);
+    const double d4 = dn * dn * dn * dn;
+    return kHighOrderShare * x * x / (1.0 + x * x) * d4 / (1.0 + d4);
+}
+
+/** Higher-order radiation of pole `pole` (acoustic wavenumber kap) at the receiver (x, y, z) relative to the board
+ *  centre: a fixed pseudo-random field of unit mean square, the sum of 8 standing waves of random direction and phase,
+ *  i.e. an isotropic field whose correlation between two points falls like sinc(kap distance). Its coordinate is the
+ *  position up to `reach` (about the board's size) and the direction beyond, so the correlation of two close mics is
+ *  the acoustic wavelength's and that of two far ones goes as lambda / board size (van Cittert-Zernike). */
+double highOrderField(int pole, double kap, double x, double y, double z, double reach)
+{
+    const double r = std::sqrt(x * x + y * y + z * z), s = r > reach ? reach / r : 1.0;
+    double sum = 0.0;
+    for (uint32_t q = 0; q < 8; ++q)
+    {
+        uint32_t h = static_cast<uint32_t>(pole) * 0x9E3779B1u ^ (q + 0x51ED27u) * 0x85EBCA77u;
+        auto next = [&h] {
+            h ^= h >> 15;
+            h *= 0x2C1B3C6Du;
+            h ^= h >> 12;
+            h *= 0x297A2D39u;
+            h ^= h >> 15;
+            return (h & 0xFFFFFF) / 16777216.0;
+        };
+        const double cz = 2.0 * next() - 1.0, ph = 2.0 * kPi * next(), sz = std::sqrt(1.0 - cz * cz), az = 2.0 * kPi * next();
+        sum += std::cos(kap * s * (x * sz * std::cos(az) + y * sz * std::sin(az) + z * cz) + ph);
+    }
+    return sum * 0.5; // sqrt(2 / 8): unit mean square
 }
 
 /** 4-point Lagrange read of a circular line at `delay` (>= 2) samples behind `pos` (the sample just written). */
@@ -171,6 +207,7 @@ void Engine::prepare(double sampleRate, int /*maxBlock*/, const double* values, 
 {
     sr_ = sampleRate;
     T_ = static_cast<float>(1.0 / sampleRate);
+    monoDiff_ = static_cast<float>(sampleRate / (2.0 * kPi * kMonoRefHz));
     values_ = values;
     index_ = paramIndexTable();
     rng_ = seed ? seed : 0x12345678u;
@@ -184,8 +221,6 @@ void Engine::prepare(double sampleRate, int /*maxBlock*/, const double* values, 
     for (auto& l : segLine_) l.assign(static_cast<size_t>(0.25 * sampleRate) + 8, 0.0f);
     for (auto& m : mics_)
         for (auto& l : m.refl) l.assign(m.line.size(), 0.0f);
-    mpHpCoef1_ = onePoleCoef(kModalDipoleHz, sampleRate);
-    mpHpCoef2_ = onePoleCoef(kModalQuadHz, sampleRate);
     reset();
 }
 
@@ -258,7 +293,6 @@ void Engine::reset()
         for (auto& l : m.refl) std::fill(l.begin(), l.end(), 0.0f);
         m.gainL = m.gainR = 0.0f;
     }
-    std::memset(mpHp_, 0, sizeof mpHp_);
     for (int g = 0; g < kNumSegments; ++g)
     {
         std::fill(segLine_[g].begin(), segLine_[g].end(), 0.0f);
@@ -268,6 +302,7 @@ void Engine::reset()
     for (auto& row : direct_)
         for (auto& t : row) t = DirectTap {};
     std::memset(directLp_, 0, sizeof directLp_);
+    monoPrev_ = monoSubPrev_ = 0.0f;
     roomCache_[0] = -1.0;
     std::memset(eqZ_, 0, sizeof eqZ_);
     eqCache_[0] = -1.0; // force recompute (sample rate may have changed)
@@ -781,7 +816,7 @@ void Engine::updateMultipoles()
         i1 = (1.0 - odd) * -4.0 / k;
         i2 = odd * 4.0 * (1.0 / k - 8.0 / (k * k * k));
     };
-    double acc[kMultipoles][kMaxBoardModes] {}, accSub[kMultipoles][kMaxBoardModes] {};
+    double acc[kMultipoles][kMaxBoardModes] {}, accSub[kMultipoles][kMaxBoardModes] {}, expP[kMaxBoardModes] {}, expSub[kMaxBoardModes] {};
     const int J = static_cast<int>(bd.physM.size());
     for (int j = 0; j < J; ++j)
     {
@@ -805,7 +840,56 @@ void Engine::updateMultipoles()
                 acc[k][pole] += w * c[k];
                 accSub[k][pole] += w * sub * c[k];
             }
+            expP[pole] += w * w * e;
+            expSub[pole] += w * w * sub * sub * e;
         }
+    }
+    // A grid pole's moments are random-signed sums over its modes: their power scattered like noise around the band's
+    // expected (incoherent) power, i.e. random holes per pole for every mic. Each pole keeps its moment mix (its
+    // directivity) and takes the expected power (see the segment drives in Design.cpp).
+    auto msq = [](const double* c) {
+        return c[0] * c[0] + (c[1] * c[1] + c[2] * c[2]) / 3.0 + (c[3] * c[3] + c[5] * c[5]) / 5.0 + 4.0 * c[4] * c[4] / 15.0 + 2.0 * c[3] * c[5] / 15.0 +
+               2.0 * c[0] * (c[3] + c[5]) / 3.0;
+    };
+    for (int i = bd.lowPoles; i < std::min(bd.modes, kMaxBoardModes); ++i)
+    {
+        double v[kMultipoles], vs[kMultipoles];
+        for (int k = 0; k < kMultipoles; ++k) v[k] = acc[k][i], vs[k] = accSub[k][i];
+        const double r = msq(v), rs = msq(vs);
+        const double g = r > 1e-30 ? std::min(std::sqrt(expP[i] / r), 100.0) : 0.0, gs = rs > 1e-30 ? std::min(std::sqrt(expSub[i] / rs), 100.0) : 0.0;
+        for (int k = 0; k < kMultipoles; ++k) acc[k][i] *= g, accSub[k][i] *= gs;
+    }
+    // Higher orders: the expansion stops at the quadrupoles, whose pattern varies slowly with direction, but a ~1.5 m
+    // board radiates with angular detail down to ~lambda / size, so spaced mics heard nearly one signal (coherence
+    // 0.6-1.0 for a 2 m pair against 0.2-0.7 in recordings). A share of each grid pole's far-field power goes to a
+    // per-mic field with the right spatial correlation instead (highOrderShare, highOrderField): it rises with
+    // frequency and with the mic's distance (close to the board the near and direct fields carry the geometry). The
+    // grid poles' far field is therefore evaluated per mic (mpVec_ -> mic weights); the shared multipole signals carry
+    // the resolved low poles only, with the capsule's proximity shelf.
+    for (int i = 0; i < std::min(bd.modes, kMaxBoardModes); ++i)
+    {
+        double v[kMultipoles], vs[kMultipoles];
+        for (int k = 0; k < kMultipoles; ++k) v[k] = acc[k][i], vs[k] = accSub[k][i];
+        mpRand_[i] = static_cast<float>(std::sqrt(msq(v)));
+        mpRandSub_[i] = static_cast<float>(std::sqrt(msq(vs)));
+        for (int k = 0; k < kMultipoles; ++k)
+        {
+            mpVec_[k][i] = static_cast<float>(acc[k][i]);
+            mpVecSub_[k][i] = static_cast<float>(accSub[k][i]);
+        }
+        if (i >= bd.lowPoles)
+        {
+            for (int k = 0; k < kMultipoles; ++k) acc[k][i] = accSub[k][i] = 0.0;
+            continue;
+        }
+        // Monopole of the resolved low poles: far-field pressure follows the volume *acceleration*. Each pole's level
+        // was set at its own frequency; the engine differentiates the summed monopole (x sr / w_ref), so the weight is
+        // divided by w_k / w_ref: unchanged at resonance, but a mode's mass-controlled tail above it radiates flat (it
+        // fell 6 dB/oct) and its stiffness-controlled skirt below it falls 12 dB/oct. (Grid poles overlap: near their
+        // own band the factor is ~1, so they stay undifferentiated in the mic weights.)
+        const double wr = 2.0 * kPi * kMonoRefHz / std::max(static_cast<double>(bd.omega[static_cast<size_t>(i)]), 1.0);
+        acc[0][i] *= wr;
+        accSub[0][i] *= wr;
     }
     for (int k = 0; k < kMultipoles; ++k)
         for (int i = 0; i < std::min(bd.modes, kMaxBoardModes); ++i)
@@ -816,7 +900,6 @@ void Engine::updateMultipoles()
             mpSubIm_[k][i] = static_cast<float>(accSub[k][i] * bVelIm_[i]);
         }
 }
-
 void Engine::updateMics()
 {
     if (!design_) return;
@@ -948,7 +1031,8 @@ void Engine::updateMics()
                 cx[q] = std::sin(q * kPi * refX);
                 cy[q] = std::sin(q * kPi * refY);
             }
-            for (int k = 0; k < kMaxBoardModes; ++k) acc[k] = 0.0;
+            double accE[kMaxBoardModes];
+            for (int k = 0; k < kMaxBoardModes; ++k) acc[k] = accE[k] = 0.0;
             const int J = static_cast<int>(bd.physM.size());
             for (int j = 0; j < J; ++j)
             {
@@ -962,8 +1046,19 @@ void Engine::updateMics()
                 }
                 const double val = shape * radiation(j);
                 for (int e = bd.physBegin[static_cast<size_t>(j)]; e < bd.physBegin[static_cast<size_t>(j) + 1]; ++e)
-                    acc[bd.mapPole[static_cast<size_t>(e)]] += bd.mapCoef[static_cast<size_t>(e)] * val;
+                {
+                    const double t = bd.mapCoef[static_cast<size_t>(e)] * val;
+                    acc[bd.mapPole[static_cast<size_t>(e)]] += t;
+                    accE[bd.mapPole[static_cast<size_t>(e)]] += t * t;
+                }
             }
+            // grid poles: towards the band's expected power (random holes per mic otherwise; Design.cpp), softly so
+            // that a moving mic stays continuous through a sum's zero (a hard normalisation flipped whole poles:
+            // 6 dB 1/3-octave changes for a 5 mm move): s -> s sqrt((1 + b) E / (s^2 + b E)); -10 dB -> -5.6 dB,
+            // +5 dB -> +1.2 dB
+            constexpr double b = 0.5;
+            for (int k = bd.lowPoles; k < std::min(bd.modes, kMaxBoardModes); ++k)
+                if (accE[k] > 1e-30) acc[k] *= std::sqrt((1.0 + b) * accE[k] / (acc[k] * acc[k] + b * accE[k]));
         };
         double acc[kMaxBoardModes];
         if (mic.type == static_cast<int>(MicType::ContactBoard))
@@ -1017,6 +1112,30 @@ void Engine::updateMics()
             float pg = 0.0f;
             proximity(d, v[kMicProximity], pg, cap.proxCoef);
             cap.proxTgt = static_cast<float>(grad * cosT) * pg;
+            // grid poles: their far field per mic, joined to the near-field weights: the multipoles at this mic's
+            // direction and the higher orders' share (highOrderShare), times the capsule's response for the wave from
+            // the board centre at the pole's frequency - pattern + proximity shelf prox / (1 + j f / f1), applied as
+            // w -> conj(H) w (the output is Re(conj(w) z))
+            {
+                const double pat = alpha + grad * cosT, prox = cap.proxTgt;
+                const double fcP = kSpeedOfSound / (2.0 * kPi * std::max(d, 0.03));
+                const double f1 = fcP / std::max(1.0, std::min(std::sqrt(1.0 + (fcP / 50.0) * (fcP / 50.0)), std::pow(10.0, kProxMaxDb / 20.0)));
+                for (int i = bd.lowPoles; i < std::min(bd.modes, kMaxBoardModes); ++i)
+                {
+                    const double f = bd.omega[static_cast<size_t>(i)] / (2.0 * kPi);
+                    const double rho = highOrderShare(f, rn, ms);
+                    double mpw = 0.0;
+                    for (int k = 0; k < kMultipoles; ++k) mpw += cap.wTgt[k] * mpVec_[k][i];
+                    double hw = std::sqrt(1.0 - rho) * mpw;
+                    if (rho > 0.0)
+                        hw += std::sqrt(rho) * sign * g0 * mpRand_[i] * highOrderField(i, bd.omega[static_cast<size_t>(i)] / kSpeedOfSound, x, y, z, kHighOrderReach * ms);
+                    const double u = f / f1, den = 1.0 + u * u;
+                    const double hr = pat + prox / den, hi = -prox * u / den;
+                    const double wr = hw * bVelRe_[i], wi = hw * bVelIm_[i];
+                    micWRe_[m][i] += static_cast<float>(hr * wr + hi * wi);
+                    micWIm_[m][i] += static_cast<float>(hr * wi - hi * wr);
+                }
+            }
             // off-axis darkening of a directional capsule (none for omni)
             const double fOff = kModalOffMinHz + (kModalOffMaxHz - kModalOffMinHz) * std::pow(0.5 * (1.0 + cosT), kModalOffExp);
             cap.offCoef = static_cast<float>(grad) * onePoleCoef(fOff, sr_);
@@ -1072,7 +1191,7 @@ void Engine::updateMics()
         // another direction): coherent with the direct sound at low frequencies, decorrelated where an extended
         // board's reflection no longer combs (one shared signal on three delays combed regularly).
         if (mpDirty_) updateMultipoles();
-        auto receiver = [&](double px, double py, double pz, double back, bool withNear, float* wRe, float* wIm) {
+        auto receiver = [&](double px, double py, double pz, double back, bool withNear, float* wRe, float* wIm, float& mono) {
             const double pxi = std::clamp(px / a + 0.5, 0.02, 0.98), pyi = std::clamp(py / b + 0.5, 0.02, 0.98);
             const double nearScale = withNear ? kModalNear * kAirDensity * kSpeedOfSound * back / (rhoC * 1.41421356) : 0.0;
             project([&](int j) { return bd.physRad[static_cast<size_t>(j)] * supersonicShare(bd, j) + nearScale * nearField(j); }, true, acc, pxi, pyi);
@@ -1081,6 +1200,7 @@ void Engine::updateMics()
             const double g0 = back / d, g1 = g0 * std::min(1.0, 0.5 / dn), g2 = g0 * std::min(1.0, 0.25 / (dn * dn));
             const double wm[kMultipoles] = {g0, g1 * ux, g1 * uy, g2 * ux * ux, g2 * 2.0 * ux * uy, g2 * uy * uy};
             const double sgn = pz < 0.0 ? -1.0 : 1.0; // underside radiates in anti-phase
+            mono = static_cast<float>(sgn * wm[0]);
             for (int i = 0; i < kMaxBoardModes; ++i)
             {
                 if (i >= bd.modes)
@@ -1090,27 +1210,23 @@ void Engine::updateMics()
                 }
                 const double c = rhoC * 1.41421356 * acc[i];
                 double wr = c * bVelRe_[i], wi = c * bVelIm_[i];
-                // multipoles with the radiation-efficiency high-passes of the dipoles / quadrupoles at this pole's
-                // frequency (the output is Re(conj(w) z): a gain H on the contribution is w -> conj(H) w)
-                const double om = bd.omega[static_cast<size_t>(i)];
-                for (int k = 0; k < kMultipoles; ++k)
-                {
-                    double hr = 1.0, hi = 0.0;
-                    if (k > 0)
-                    {
-                        const double oc = 2.0 * kPi * (k < 3 ? kModalDipoleHz : kModalQuadHz), den = om * om + oc * oc;
-                        hr = om * om / den;
-                        hi = om * oc / den;
-                    }
-                    const double mr = mpSubRe_[k][i], mi = mpSubIm_[k][i];
-                    wr += wm[k] * (hr * mr + hi * mi);
-                    wi += wm[k] * (hr * mi - hi * mr);
-                }
+                // subsonic far field: multipoles (their low-frequency efficiency is in each mode's physRad: Wallace's
+                // k^2 / k^4 / k^6). Resolved low poles: the monopole is the shared differentiated signal (mono); grid
+                // poles: all moments here, plus the higher orders' share (as the multipole mic)
+                const bool grid = i >= bd.lowPoles;
+                const double rho = grid ? highOrderShare(bd.omega[static_cast<size_t>(i)] / (2.0 * kPi), rn, ms) : 0.0;
+                double mpw = 0.0;
+                for (int k = grid ? 0 : 1; k < kMultipoles; ++k) mpw += wm[k] * mpVecSub_[k][i];
+                double hw = std::sqrt(1.0 - rho) * mpw;
+                if (rho > 0.0)
+                    hw += std::sqrt(rho) * wm[0] * mpRandSub_[i] * highOrderField(i, bd.omega[static_cast<size_t>(i)] / kSpeedOfSound, px, py, pz, kHighOrderReach * ms);
+                wr += hw * bVelRe_[i];
+                wi += hw * bVelIm_[i];
                 wRe[i] = static_cast<float>(sgn * wr);
                 wIm[i] = static_cast<float>(sgn * wi);
             }
         };
-        receiver(x, y, z, std::max(dD, minD), true, micWRe_[m], micWIm_[m]);
+        receiver(x, y, z, std::max(dD, minD), true, micWRe_[m], micWIm_[m], mic.mono[0]);
         // aim and pattern: each path's gain is the pattern for its direction of arrival; its gradient part carries
         // the proximity shelf for that path's distance; off-axis arrivals are darkened by the directional share
         auto cosTo = [&](double px, double py, double pz, double d) {
@@ -1179,7 +1295,7 @@ void Engine::updateMics()
         {
             // receiver: the mic mirrored in the lid plane
             const double rx = x - hx, rz = z - hz, pr = rx * ux + rz * uz;
-            receiver(hx + 2.0 * pr * ux - rx, y, hz + 2.0 * pr * uz - rz, std::max(dL, minD), false, reflWRe_[m][0], reflWIm_[m][0]);
+            receiver(hx + 2.0 * pr * ux - rx, y, hz + 2.0 * pr * uz - rz, std::max(dL, minD), false, reflWRe_[m][0], reflWIm_[m][0], mic.mono[1]);
         }
         // floor reflection of the underside (the receiver below the floor sees the underside: anti-phase there)
         double gF = 0.0, dF = dD, cF = 1.0;
@@ -1189,7 +1305,7 @@ void Engine::updateMics()
             dF = std::sqrt(x * x + y * y + (z - iz) * (z - iz));
             cF = cosTo(0.0, 0.0, iz, dF);
             gF = floor.reflect * 0.8;
-            receiver(x, y, -2.0 * floorH - z, std::max(dF, minD), false, reflWRe_[m][1], reflWIm_[m][1]);
+            receiver(x, y, -2.0 * floorH - z, std::max(dF, minD), false, reflWRe_[m][1], reflWIm_[m][1], mic.mono[2]);
         }
         setPath(mic.path[2], dF, gF, cF, std::min(static_cast<double>(floor.fc), 20000.0 / (1.0 + dF / 12.0)));
     }
@@ -1562,16 +1678,20 @@ void Engine::control()
     masterStep_ = (masterTgt_ - masterGain_) * inv;
     roomMixStep_ = (roomMixTgt_ - roomMix_) * inv;
     modalLive_ = false;
+    imageLive_ = false;
     for (int m = 0; m < kNumMics; ++m)
     {
         const Mic& mic = mics_[static_cast<size_t>(m)];
         micStepL_[m] = (mic.tgtL - mic.gainL) * inv;
         micStepR_[m] = (mic.tgtR - mic.gainR) * inv;
-        if (mic.type == static_cast<int>(MicType::AirModal) && (mic.on || std::abs(mic.gainL) + std::abs(mic.gainR) >= 1e-6f)) modalLive_ = true;
+        const bool live = mic.on || std::abs(mic.gainL) + std::abs(mic.gainR) >= 1e-6f;
+        if (mic.type == static_cast<int>(MicType::AirModal) && live) modalLive_ = true;
+        if (mic.type == static_cast<int>(MicType::Air) && live) imageLive_ = true;
     }
-    // the shared multipole high-passes only run while a multipole mic plays: forget their state when none does, or
-    // switching one on later replays the frozen state as a decaying offset
-    if (!modalLive_) std::memset(mpHp_, 0, sizeof mpHp_);
+    // the shared monopole differentiators only run while a mic of their type plays: forget their state when none
+    // does, or switching one on later starts with a step from the frozen sample
+    if (!modalLive_) monoPrev_ = 0.0f;
+    if (!imageLive_) monoSubPrev_ = 0.0f;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2088,20 +2208,24 @@ void Engine::renderChunk(int /*off*/, int len, const float* const* ext, int numE
             }
         }
         const float airSources = cavity + plate * 0.3f + frameP + airBuf_[i] * 0.02f + tubeBuf_[i] * 0.05f + directBuf_[i] * 0.004f;
-        // ---- Air (modal): the board's multipoles (Pa at 1 m), shared by every modal mic. Dipoles and quadrupoles
-        //      radiate less efficiently at low frequencies (1-pole high-passes); the other airborne sources (cavity,
-        //      plate, frame, noises, tubes) radiate as part of the monopole.
+        // ---- Air (modal): the board's multipoles (Pa at 1 m), shared by every modal mic (each mode's low-frequency
+        //      efficiency is in its level); the other airborne sources (cavity, plate, frame, noises, tubes) radiate
+        //      as part of the monopole.
         float mp[kMultipoles] {};
         if (modalLive_)
         {
             for (int k = 0; k < kMultipoles; ++k) mp[k] = simd::dot2(mpRe_[k], radR, mpIm_[k], radI, stride);
-            for (int k = 1; k < kMultipoles; ++k)
-            {
-                const float c = k < 3 ? mpHpCoef1_ : mpHpCoef2_;
-                mpHp_[k] = mp[k] + c * (mpHp_[k] - mp[k]);
-                mp[k] -= mpHp_[k];
-            }
-            mp[0] += airSources;
+            const float m0 = mp[0];
+            mp[0] = (m0 - monoPrev_) * monoDiff_ + airSources; // pressure ~ volume acceleration
+            monoPrev_ = m0;
+        }
+        // ---- image-path mics: the shared monopole of the subsonic modes (differentiated; each receiver weights it)
+        float monoSub = 0.0f;
+        if (imageLive_)
+        {
+            const float m0 = simd::dot2(mpSubRe_[0], radR, mpSubIm_[0], radI, stride);
+            monoSub = (m0 - monoSubPrev_) * monoDiff_;
+            monoSubPrev_ = m0;
         }
         // ---- microphones -> output buses
         float busL[kNumOutputBuses] {}, busR[kNumOutputBuses] {};
@@ -2136,14 +2260,14 @@ void Engine::renderChunk(int /*off*/, int len, const float* const* ext, int numE
                     mic.lidLeak += (mic.lidLeakTgt - mic.lidLeak) * 0.002f;
                     const float air = airSources * mic.lidLeak;
                     const int size = static_cast<int>(mic.line.size());
-                    mic.line[static_cast<size_t>(mic.pos)] = simd::dot2(micWRe_[m], radR, micWIm_[m], radI, stride) + air;
+                    mic.line[static_cast<size_t>(mic.pos)] = simd::dot2(micWRe_[m], radR, micWIm_[m], radI, stride) + mic.mono[0] * monoSub + air;
                     // reflections: their own receivers (computed while the path is audible; else the line keeps silence)
                     for (int q = 1; q < 3; ++q)
                     {
                         const Path& p = mic.path[q];
                         const bool live = std::abs(p.gain) + std::abs(p.prox) + std::abs(p.targetGain) > 1e-7f;
                         mic.refl[q - 1][static_cast<size_t>(mic.pos)] =
-                            live ? simd::dot2(reflWRe_[m][q - 1], radR, reflWIm_[m][q - 1], radI, stride) + air : 0.0f;
+                            live ? simd::dot2(reflWRe_[m][q - 1], radR, reflWIm_[m][q - 1], radI, stride) + mic.mono[q] * monoSub + air : 0.0f;
                     }
                     for (int q = 0; q < 3; ++q)
                     {

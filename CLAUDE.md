@@ -105,6 +105,21 @@ build\bin\Release\sim_editor_snapshot.exe "build\VST3\Release\Luh Piano.vst3" <d
   filter. Image-path reflections have their own mirror-image receivers (not delayed copies: those combed).
 * Grid-pole coefficients `c_kj` carry fixed pseudo-random signs (Design.cpp); all-positive ones piled every
   super-mode up over the bass corner (test `air_pair_localizes_and_stays_smooth`).
+* A grid pole is a band: its drive from each segment (and the fitted board points) takes the band's expected power
+  with the sum's sign; mic projections are pulled there softly (continuous through zero; a hard normalisation flipped
+  poles on 5 mm moves); each pole's multipole vector keeps its mix at the band's power. Raw random-signed sums left
+  semitone-wide holes per segment (tinny registers that moved with the board's size / density).
+* Radiation efficiency is per mode at its own frequency (Wallace below ~500 Hz, times the open underside's short
+  circuit). Don't re-add multipole high-passes: the efficiency already holds the k^4 / k^6 law. The resolved low
+  poles' monopole is a shared, differentiated signal (pressure ~ volume acceleration); grid poles are evaluated per mic
+  (capsule pattern + proximity as a complex gain per pole) because their higher-order share depends on the mic's
+  distance (far field only: even 2 % at the close pair scattered its ILD).
+* String bridge losses: admittance modes damped to the measured modal overlap (kAdmOverlap), the bridge mass applied
+  against the smoothed admittance (a lumped mass on the exact sum resonated: single dead / twangy notes), and each
+  mode's contribution limited by strong coupling (bridgeResistance). The sympathetic drive must use the same
+  effective admittance.
+* Partial budget is per key (strings x partials): single / bichord bass strings get up to 160 partials at "High".
+  Air damping scales for wound strings by (D / d_core)(mu_core / mu).
 * Close mics default to 0.3 m: over the bass side a full-stick lid is only ~0.5 m high, so higher mics
   are geometrically behind the lid (shadowed / low-passed).
 * Editor: pages are rows of sections on a 12-column grid (`LayoutSection::width`); keep each row summing to 12.
@@ -115,7 +130,12 @@ build\bin\Release\sim_editor_snapshot.exe "build\VST3\Release\Luh Piano.vst3" <d
 * Not implemented: MTS-ESP, HRTF binaural, bowed strings, continuous model-to-model morph, FEM body.
 * CLAP adapter (cheat sheet in ARCHITECTURE.md), macOS/Linux builds (code is portable, untested).
 * Tone calibration was done by measurement (pitch, decay, spectra, transfer); it has not been tuned by ear. The
-  air-mic rework (direct field, near field, grid signs) changed the board's colour: the body EQ / "Calibration Match"
-  fit predates it.
+  air-mic rework (direct field, near field, grid signs) and the radiation / admittance / band-power changes after it
+  changed the board's colour: the body EQ / "Calibration Match" fit predates them.
+* The rectangular plate's low modes leave a radiation trough at ~55-90 Hz (only dipole / quadrupole modes there,
+  which the bass bridge drives hard): partials 2-3 of A0-E1 stay ~10 dB under a real grand's. A real board's irregular
+  outline and ribs would add volume-displacing modes there (not modelled; the body EQ's lowest band can lift it).
+* Pedal halo: since the band-power drives and the admittance fixes it builds more slowly in the first second (the open
+  strings absorb at the note's partials; C4 pedal-down -1 dB at 0.5-2 s) and blooms later (+7..12 dB after 3 s).
 * The direct bridge field arrives with the reverberant (pole) field at the same time; a real board's reverberant field
   lags the direct one by the bending-wave travel time (~1-3 ms), a further precedence cue not modelled.

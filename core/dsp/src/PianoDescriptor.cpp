@@ -116,7 +116,9 @@ void declareParams(Builder& b)
           "Maps MIDI velocity to hammer speed: < 1 = easier to play loud, > 1 = more range at the soft end.");
     b.list(kQuality, "global.quality", "Model richness", "Richness", "System", {"Eco (32 partials)", "Standard (48)", "High (64)", "Ultra (up to 160)"}, 2,
            kParamRebuildsModel | kParamSystem,
-           "Number of string partials and soundboard modes simulated. Higher = brighter bass and denser body, more CPU.");
+           "Number of string partials per string and soundboard modes simulated. The budget is per key: single and two-string "
+           "bass notes get the partials a three-string note would use (up to 160), so the low bass keeps its upper partials. "
+           "Higher = brighter bass and denser body, more CPU.");
     b.list(kSysInternalRate, "system.internal_rate", "Internal sample rate", "Internal rate", "System",
            {"Same as host", "Up to 96 kHz", "Up to 48 kHz", "Up to 44.1 kHz", "Up to 32 kHz"}, 2, kParamSystem | kParamRestart,
            "The physics runs at this rate (never above the host's) and is resampled to the host rate. At 88.2/96 kHz "
@@ -249,7 +251,8 @@ void declareParams(Builder& b)
     b.add(kPolarizationDetune, "string.pol_detune", "Polarization split", "Pol split", "cents", "Strings", 0.0, 5.0, 0.5, C::Linear, kRebuild,
           "Frequency difference between the two transverse polarizations (different bridge reactance).");
     b.add(kAirDamping, "string.air_damping", "Air damping", "Air", "1/s", "Strings", 0.0, 5.0, 0.5, C::Linear, kRebuild,
-          "Frequency-independent decay (air viscosity).");
+          "Frequency-independent decay (air viscosity) of the plain wires. Wound strings get less in proportion to their "
+          "diameter / mass per length (drag acts per length): heavy bass strings ring longer.");
     b.add(kHfDamping, "string.hf_damping", "High-frequency damping", "HF damp", "x", "Strings", 0.1, 10.0, 1.0, C::Log, kRebuild,
           "Scales the omega^2 loss term (thermoelastic + viscous) that shortens high partials.");
     b.add(kBridgeCoupling, "string.bridge_coupling", "Bridge coupling", "Coupling", "x", "Strings", 0.1, 10.0, 1.0, C::Log, kRebuild,
@@ -453,7 +456,8 @@ void declareParams(Builder& b)
             p.help = "Both air types hear the board's radiated field, its near field and the sound around each bridge "
                      "segment (so notes come from where they are played, with their own arrival times). Air (multipole), "
                      "the default: the radiated field as 6 multipoles about the board centre along one path - the timbre "
-                     "changes smoothly as the mic moves, lid shadow. Air (image paths): adds the vibration pattern under "
+                     "changes smoothly as the mic moves, lid shadow; mics further out also hear the board's finer "
+                     "directivity (spaced pairs a metre or more away decorrelate as in a room). Air (image paths): adds the vibration pattern under "
                      "the mic above coincidence (more spaced-pair width) and separate lid- and floor-reflection paths, "
                      "each hearing the board from its own mirror position (room-like, a little more position-dependent). "
                      "Contact: a boundary / contact transducer reading structural vibration directly (no pattern, no air "

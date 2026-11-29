@@ -863,7 +863,8 @@ std::vector<double> powerSpectrum(const std::vector<float>& x, size_t from, size
 struct PairReport
 {
     double localize = 0.0;  ///< mean ILD (L - R, dB) of the bass notes minus that of the treble notes
-    double meanIld = 0.0;   ///< mean ILD over all notes (a symmetric pair: ~0)
+    double meanIld = 0.0;   ///< mean ILD over all notes
+    double trebleIld = 0.0; ///< mean ILD of the treble notes (keys above 72: the right half of the treble bridge)
     double ildJitter = 0.0; ///< std of the ILD about a straight line over the keyboard
     double lvlJitter = 0.0; ///< std of the mic / bridge level about a straight line over the keyboard (both mics)
     double colour = 0.0;    ///< std over notes of the 1/3-octave transfer, averaged over bands (both mics)
@@ -979,6 +980,7 @@ PairReport measurePair(int type, bool audience, bool print, double pattern = 0.5
         return std::sqrt(s / n);
     };
     r.localize = bassIld / nb - trebIld / nt;
+    r.trebleIld = trebIld / nt;
     for (double v : ild) r.meanIld += v / static_cast<double>(ild.size());
     r.ildJitter = residualStd(ild);
     r.lvlJitter = 0.5 * (residualStd(lvl[0]) + residualStd(lvl[1]));
@@ -1004,21 +1006,24 @@ PairReport measurePair(int type, bool audience, bool print, double pattern = 0.5
 
 TEST(air_pair_localizes_and_stays_smooth)
 {
-    // A symmetric spaced pair must not lean to one side (regression: the grid poles' super-modes, sums of shapes with
-    // positive coefficients, piled up over the bass side: +5.7 dB mean ILD for both air types), the close pair must
-    // put the bass left and the treble right (the multipole pair had it reversed, -3 dB), and the image-path mic's
-    // inter-channel level must not jump around from note to note (5.4 dB about the trend before its far field and
-    // near field were made physical). SIM_PAIR_VERBOSE=1 prints every note.
+    // A symmetric spaced pair must not lean to one side for every note (regression: the grid poles' super-modes, sums
+    // of shapes with positive coefficients, piled up over the bass side: +5.7 dB mean ILD for both air types, the
+    // treble leaning left like the bass), the close pair must put the bass left and the treble right (the multipole
+    // pair had it reversed, -3 dB), and the image-path mic's inter-channel level must not jump around from note to
+    // note (5.4 dB about the trend before its far field and near field were made physical). The close pair's mean ILD
+    // is positive by geometry: the bass bridge and the tenor end of the treble bridge (C3-A#3) lie under or near the
+    // left mic, most of the treble bridge near the middle. SIM_PAIR_VERBOSE=1 prints every note.
     const bool verbose = std::getenv("SIM_PAIR_VERBOSE") != nullptr;
     for (bool audience : {false, true})
         for (int type : {0, 4})
         {
             const PairReport r = measurePair(type, audience, verbose);
-            NOTE("%s %s pair: bass-minus-treble ILD %+.1f dB, mean ILD %+.1f dB, ILD jitter %.1f dB, level jitter %.1f dB, "
+            NOTE("%s %s pair: bass-minus-treble ILD %+.1f dB, mean ILD %+.1f dB (treble %+.1f dB), ILD jitter %.1f dB, level jitter %.1f dB, "
                  "note-to-note colour %.1f dB, partial ripple %.1f dB",
-                 type == 0 ? "Air (image paths)" : "Air (multipole)", audience ? "audience" : "close", r.localize, r.meanIld, r.ildJitter,
-                 r.lvlJitter, r.colour, r.ripple);
-            CHECK(std::abs(r.meanIld) < 2.0);
+                 type == 0 ? "Air (image paths)" : "Air (multipole)", audience ? "audience" : "close", r.localize, r.meanIld, r.trebleIld,
+                 r.ildJitter, r.lvlJitter, r.colour, r.ripple);
+            if (audience) CHECK(std::abs(r.meanIld) < 2.0);
+            else CHECK(r.trebleIld < 1.0 && r.meanIld < 4.0);
             CHECK(r.ildJitter < 4.0);
             if (!audience) CHECK(r.localize > (type == 4 ? 3.0 : 1.0));
         }

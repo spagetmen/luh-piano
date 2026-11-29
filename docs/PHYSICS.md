@@ -39,7 +39,13 @@ shapes**, which is why nodal harmonics appear and vanish exactly as on a real in
   alignment and polarization mix the two. The effect is strong when the bridge dominates the losses (low air
   and core loss, as measured on real pianos); with large intrinsic losses the decay stays single-stage.
 * Losses: air (constant), anelastic core loss `eta omega / 2`, `omega^2` term (thermoelastic/viscous,
-  plus inter-winding friction for wound strings), bridge loss above, agraffe leakage.
+  plus inter-winding friction for wound strings), bridge loss above, agraffe leakage. Air drag is a force per unit
+  length ~ the outer diameter, so its rate goes as diameter / mass per length: "Air damping" is the plain wires' value
+  and a wound string gets it times `(D / d_core) (mu_core / mu)` (continuous at the wound break; D1 ~0.36). The same
+  rate for every string capped the low bass at a ~10 s T60 (D1 partial 1: 0.5 of 0.7 /s); now ~18 s.
+* Partials: the "Model richness" budget is per key (strings x partials): single and two-string bass notes get the
+  partials a trichord uses (up to 160 below the band limit), so D1 is no longer cut off at 64 x f1 (~2.4 kHz) while its
+  partials still reach the bridge almost undiminished.
 * Tension modulation: `dT/T = (EA/8) sum (k_n/L)^2 |z_n|^2 / T`; every partial is rotated by
   `omega_n dT/(2T)` (pitch glide on hard attacks).
 * Longitudinal motion (Bank & Sujbert 2005): per string, modes `xi_k` at `k c_L/2L` (c_L = sqrt(E A_core / mu)),
@@ -118,8 +124,29 @@ spread over the rib spacing, membrane stress from the crown/downbearing and a sh
 (m + r/2). Damping: wood loss, rim absorption at low frequency, radiation damping above coincidence.
 
 The driving-point admittance seen by each bridge segment (exact sum over the lowest 200 physical modes +
-infinite-plate tail `1/(8 sqrt(D rho h))`, in series with the local bridge mass) sets every string partial's
-bridge loss.
+infinite-plate tail `1/(8 sqrt(D rho h))`, reduced by the local bridge mass) sets every string partial's
+bridge loss. Three corrections keep single notes from being singled out by the plate's idealisations (the treble
+"twang" that moved from register to register when the board's size or density moved the modes):
+
+* Modal overlap: the rectangular plate's modes are sparser and, at the default loss, sharper than a real board's
+  (outline, ribs, bridges and rim split and spread them; measured overlap ~0.7 at 500 Hz at a ~2 % loss factor and a
+  near-constant modal density, Ege, Boutillon & Rebillat 2013). Each admittance mode is damped to at least
+  `0.7 (f / 500)^1.5` (below 500 Hz) / `0.7 f / 500` (above) times `pi x local spacing`; the low bass stays exact.
+* Bridge mass: a lumped mass in series with the exact modal sum, `Y / (1 + i w m Y)`, resonated with the plate's
+  spring-like reactance below every mode (`w m Im Y -> 1`): 5-10x peaks of Re Y between modes (F5 drew 1.9 /s against
+  ~0.17 for its neighbours; it plucked and died). The real bridge is glued along the board and its mass is part of the
+  board's modes, so the mass acts on the board's *average* admittance: `Re Y' = Re Y / |1 + i w m Y_smooth|^2`, with
+  `Y_smooth` the modal sum broadened to Q ~5 (tabulated per segment; its reactance is spring-like low and mass-like
+  high, where it adds to the bridge mass).
+* Strong coupling: the bridge loss `2 f0 Z0 Re Y` is a weak-coupling result. Each board mode adds `s_j`; once `s_j`
+  approaches the mode's own damping, string partial and board mode split into two normal modes that beat and decay
+  together, neither faster than about half the mode's damping. Each mode's contribution is
+  `sigma_j / 2 (1 - sqrt(1 - 4 s_j / sigma_j))` (the slower of two coupled resonators at equal tuning), capped at
+  `sigma_j / 2`: F#2's fundamental on the (2, 2) mode drew 8.6 /s from a mode damped at 4.7 /s (a dead note), now
+  2.4 /s. The sympathetic drive uses the same effective admittance (it must see what the losses see).
+
+Notes whose partial still lands on a resolved low mode (D4 at 294 Hz on the (3, 5) mode, overlap ~0.3 there) keep a
+faster decay: real boards have such dead spots too.
 
 The sounding board is a dense set of fixed, shared poles (Bank's fixed-pole parallel filter, as in his real-time
 modal piano), 48/64/96/128 by quality, replacing the former sparse modes + diffuse FDN + drive-point patch (which
@@ -136,6 +163,15 @@ rang up over 60-100 ms and left 25-35 dB notches between the sparse low modes):
   super-mode is `sum_m sin(m pi x) ~ cot(pi x / 2) / 2`, piled up towards the x = 0 / y = 0 corner, and every grid pole
   was louder over the bass side (a symmetric pair leaned +5.7 dB left for every note). Power matching holds for any
   signs; the resolved low modes keep +1.
+* Band power per segment: a grid pole's drive from a bridge segment, `sum_j c_kj phi_j(segment)`, is a sum of many
+  random-signed terms, so its power scattered around the expected `sum_j c_kj^2 phi_j^2` like noise (a quarter of the
+  (segment, pole) pairs 10-50 dB low). One pole spans about a semitone, so a segment had semitone-wide holes for every
+  note on it (treble fundamentals at 1.7-2.5 kHz 15-24 dB under their second partials at both mics: tinny notes in some
+  registers). A pole stands for a band of modes, so its drive takes the band's expected power and keeps the sum's sign
+  (overlapping poles still interfere, segments still differ in phase). The fitted board points take the same. The mic
+  projections (which move) are pulled towards the expected power softly and continuously through zero:
+  `s -> s sqrt((1 + b) E / (s^2 + b E))`, b = 0.5 (a hard normalisation flipped whole poles when a sum crossed zero).
+  The multipole vectors of each grid pole are scaled to the band's direction-averaged power, keeping their moment mix.
 * Levels: `c_kj = sqrt(kappa sigma_k / sigma_j) / A_k^(1/4)` matches incoherent modal power; with growing modal
   overlap the true response becomes partly coherent, so one gain per grid pole is then fitted (damped fixed-point
   iteration on band powers) to the exact modal sum of 8 bridge-segment -> board-point transfers. Test: radiated
@@ -146,8 +182,18 @@ rang up over 60-100 ms and left 25-35 dB notches between the sparse low modes):
 
 Radiation to air microphones (both air types share the three board terms below; Engine::updateMics):
 
-* Radiated (far) field: every physical mode radiates `rho c sqrt(eff A / 4 pi) v` with the baffled-plate radiation
-  efficiency (`(f/fc)^2` below coincidence, odd-odd modes keep a monopole floor). Its spatial character: the multipole
+* Radiated (far) field: every physical mode radiates `rho c sqrt(eff A / 4 pi) v` with its radiation efficiency at its
+  own frequency. Below ~500 Hz that is Wallace's (1972) exact baffled-plate integral
+  `64 k^2 a b / (pi^6 m^2 n^2) int int [F_m(alpha) F_n(beta)]^2 sin(theta)` (odd-odd ~k^2 volume sources, odd-even
+  ~k^4 dipoles, even-even ~k^6), above it the edge / corner average `(f/fc)^2 / (1 + (f/fc)^2)` (close to Maidanik's;
+  the two agree at 400-500 Hz, blended over 300-500 Hz). The former `(f/fc)^2` plus a fixed odd-odd floor made the (1, 1)
+  mode at 38 Hz over-efficient and the dipole modes between it and ~150 Hz 8-10x too weak. Times the open underside's
+  acoustic short circuit `x^2 / (1 + x^2)`, `x = f / (c / (2 pi d))`, d = half the board's size (67 Hz at scale 1): the
+  anti-phase radiation of the open underside reaches the top around the rim at long wavelengths, which is why a low
+  A0-D1 fundamental is weak in recordings although the bridge drives it fully. The resolved low poles' monopole is read
+  as volume *acceleration* (its weight divided by `w_k / w_ref` and the shared monopole signal differentiated): unchanged
+  at resonance, but a mode's mass-controlled tail radiates flat above it (it fell 6 dB/oct) and its stiffness-controlled
+  skirt falls 12 dB/oct below it. Its spatial character: the multipole
   expansion about the board centre (below) for subsonic modes, which radiate from their edges and corners only; the
   mode shape under the mic for supersonic ones (plate wavenumber below the acoustic one, `supersonicShare`), whose field
   above the board follows the vibration pattern.
@@ -173,10 +219,13 @@ was made physical. Plus iron-plate modes (the "chime", driven by |F| F; the same
 Helmholtz cavity with the lid opening as its neck, and an 8-line room FDN. "Diffuse body" is kept registered (hidden)
 for old states only.
 
-Measured by `air_pair_localizes_and_stays_smooth` (default close pair, single notes A0..A7 against the bridge force;
-before -> after): mean inter-channel level difference image paths +5.7 -> -0.5 dB, multipole +5.7 -> -0.7 dB;
-bass-minus-treble difference image paths +0.8 -> +2.2 dB, multipole -3.0 -> +5.2 dB; image-path ILD scatter about the
-trend 5.4 -> 2.8 dB.
+Measured by `air_pair_localizes_and_stays_smooth` (default close pair, single notes A0..A7 against the bridge force):
+the grid-sign fix took the mean inter-channel level difference from +5.7 dB (every note leaning left) to about 0; with
+the band-power drives, Wallace efficiencies and the rest above the bass-minus-treble difference is now +3.2 dB (image
+paths) / +5.2 dB (multipole), the treble notes sit at +0.7 / -1.0 dB and the mean is positive by geometry (the bass
+bridge and the tenor end of the treble bridge lie under or near the left mic); ILD scatter 2.5 / 3.9 dB. Bridge-force
+to mic transfer of a wide pair (2 m apart, 0.8 m above the player's position) over the bass: the D1 fundamental now
+~16-21 dB under the 300 Hz-1 kHz average (it was ~6 dB, above its 2nd partial).
 
 Mic coordinates are relative to the instrument: metres on a concert-grand-sized board (Soundboard scale 1x), multiplied
 by the board's linear scale `sqrt(scale)` (positions, lid hinge height, minimum distances, near-field sizes). A mic
@@ -191,15 +240,26 @@ multipole mic. Six moments cannot carry the level of high-order modes (moments ~
 is rescaled to the image-path mic's `rho c sqrt(eff A / 4 pi)` power averaged over directions: levels per mode family
 are kept, the spatial character comes from the multipoles. Per mic: direction u from the board centre mixes the
 pressure `g0 m0 + g1 (ux m1x + uy m1y) + g2 (ux^2 m2xx + 2 ux uy m2xy + uy^2 m2yy)` with g0 = 1/d, g1 = g0 min(1, 0.5/d),
-g2 = g0 min(1, 0.25/d^2) (d relative to the board size, >= 8 cm at scale 1); dipoles / quadrupoles are high-passed at
-120 / 280 Hz (radiation efficiency, shared). The capsule then applies its pattern to the wave from the board centre
+g2 = g0 min(1, 0.25/d^2) (d relative to the board size, >= 8 cm at scale 1). (The former 120 / 280 Hz high-passes of the
+dipoles / quadrupoles are gone: each mode's level already carries its low-frequency efficiency, so they counted it
+twice.) The shared multipole signals carry the resolved low poles; the grid poles' far field is evaluated per mic
+(their moments at the mic's direction, times the capsule's pattern and proximity shelf at the pole's frequency as a
+complex gain), because a share of it goes to the higher orders: the expansion stops at the quadrupoles, whose pattern
+varies slowly with direction, while a ~1.5 m board radiates with angular detail down to ~lambda / size, so a pair 2 m
+apart heard nearly one signal (coherence 0.6-1.0 above 300 Hz against 0.2-0.7 in recordings of spaced pairs). The share
+`0.5 x^2 / (1 + x^2) d^4 / (1 + d^4)` (x = f / 300 Hz, d = distance / 1.5 m: ~1 % for the close pair, ~70 % at 2 m) is a
+fixed pseudo-random field per pole (8 standing waves of random direction and phase, unit mean square: correlation
+~sinc(k distance)) over the mic's position up to 1.5 m and its direction beyond (lambda / board size, van
+Cittert-Zernike). Close to the board the near and direct fields carry the geometry, and a mic over the centre sees little
+of most poles' multipoles: there even a 2 % random share scattered the pair's level differences. The image-path mic's
+subsonic far field takes the same. The capsule then applies its pattern to the wave from the board centre
 (omni share alpha + (1 - alpha) cos theta), the proximity shelf of its gradient part (below), off-axis 1-pole
 darkening 3.5..20 kHz scaled by the gradient share, air absorption matched at 10 kHz (0.15 dB/m x "Air absorption")
 and a lid occlusion high shelf (-6 dB above 1.5 kHz when the centre->mic ray crosses the lid, soft over the last 10 cm
 of the panel); then one cubic-Lagrange fractional delay (slew-limited glide, shared "Align"). The near field (per-mic
 pole weights, pattern for the wave from straight below) joins the capsule input; the direct bridge field is added
 after the delay. Airborne extras (cavity, plate, frame, noises, tubes) join the monopole. No lid or floor image paths:
-that is the point (a 5 mm move changes 1/3-octave levels by ~0.5 dB vs ~2.5 dB for the image-path mic). Each mode's
+that is the point (a 5 mm move changes 1/3-octave levels by ~0.5 dB vs ~4.4 dB for the image-path mic, whose top octave follows the supersonic patterns under it). Each mode's
 multipole power equals the image-path mic's radiated term (kModalLevel 1); the two types agree within ~1 dB at the
 close pair and at 3 m (they differed by ~11 dB there while the image-path mic's close level came from the raw velocity
 under it).
@@ -276,6 +336,9 @@ formal octave, unmapped keys) are supported.
 | `kBridgeLossScale` | 0.2 | real bridges are stiffer than the bare plate model (bridge + ribs + crown). Was 0.05: the bridge loss was then a small share of the intrinsic losses, so unison in-phase and out-of-phase motion decayed alike (~6 dB in 0.4 s vs ~10 dB in recordings). At 0.2 the in-phase motion dominates the first second (prompt sound). Raising it needed the energy-consistent sympathetic drive (below), or the halo grew ~coupling^2 |
 | `kLowModeOverlap` | 0.35 | resolved low board modes damped to this share of the overlap with their neighbours |
 | `kMicCoherenceHz` | 150 | below this the air mics hear one coherent field (c / 2 pi d, d ~ 0.36 m) |
+| `kAdmOverlap`, `kAdmOverlapHz` | 0.7, 500 Hz | minimum modal overlap of the bridge admittance (string losses), ~f^1.5 below, ~f above (Ege et al.) |
+| `kHighOrderShare`, `kHighOrderHz`, `kHighOrderDist` | 0.5, 300 Hz, 1.5 m | far-field share of the grid poles' higher-order (beyond quadrupole) field |
+| `kMonoRefHz` | 100 Hz | reference of the low poles' differentiated monopole (gain 1 there) |
 | `kHfLoss` | 1.1e-9 s | omega^2 loss coefficient (Chaigne & Askenfelt b3 order) |
 | `kBridgeStiffening` | 3 | bridges + cut-off bars + rim lining in the plate stiffness |
 | (removed) `kSympScale` | - | sympathetic drive is now physical: `kBridgeLossScale` x bridge coupling x mass loading^2 (Design.cpp) |
