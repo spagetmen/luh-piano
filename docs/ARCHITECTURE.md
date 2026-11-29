@@ -132,6 +132,7 @@ and Scala loader are fully generic (they iterate the descriptor's properties).
 |---|---|
 | audio | `IProcessor::process`: events/params, engine render, telemetry snapshot |
 | design worker (`core/dsp/src/DesignWorker`) | re-solves the physical model (~10-20 ms) when a structural parameter or property changes; hands it over through an atomic pointer swap; old models are freed on the worker |
+| string workers (`core/dsp/src/WorkerPool`, "Multithreading" setting, off by default) | the struck strings of the sounding keys, one control period (32 samples) at a time, fork/join from the audio thread (which works on items too); started at `prepare()`, spin ~200 us after a job, then sleep. Each key renders into its own buffers (`KeyState::keyOut/frameOut`, own RNG) and the audio thread sums them in key order: output bit-identical to one thread (test) |
 | UI / host | parameter edits, state, properties, editor |
 
 Offline (`ProcessSetup::offline`): the model is solved synchronously inside `process()` so renders are

@@ -191,6 +191,7 @@ public:
             enginePos_ = 0;
         }
         engine_.prepare(engineRate_, resample_ ? maxInternal : maxBlock, values_.data(), 0xA5E5EEDu);
+        engine_.setThreads(std::clamp(static_cast<int>(values_[static_cast<size_t>(index_[kSysThreads])]), 0, 3) + 1);
         design_ = worker_.buildNow(values_, engineRate_).release();
         engine_.setDesign(design_);
         if (!setup.offline) worker_.start(engineRate_, values_);

@@ -34,7 +34,7 @@ build\bin\Release\sim_editor_snapshot.exe "build\VST3\Release\Luh Piano.vst3" <d
 * After an out-of-memory / interrupted build, rebuild clean: stale objects compiled against an older
   `PluginDescriptor` layout made the plugin see zero parameters (validator "bypass not in sync"). Low memory:
   `cmake --build build --config Release -- /m:1 /p:CL_MPCount=1`.
-* Status: sim_tests 56/56, validator 47/47 and extensive 537/537, host test all passed, editor pages and settings
+* Status: sim_tests 57/57, validator 47/47 and extensive 537/537, host test all passed, editor pages and settings
   tabs reviewed via the snapshot tool.
 * Line endings: LF (`.gitattributes`); every source file starts with the SPDX header.
 * Matching a recording: `sim_render --state x.luhpiano --midi take.mid --sr 44100` then
@@ -50,6 +50,11 @@ build\bin\Release\sim_editor_snapshot.exe "build\VST3\Release\Luh Piano.vst3" <d
 
 * Audio thread: no allocation, no locks, no waiting (test `no_allocations_on_the_audio_thread`, counts
   only the calling thread's allocations). Heavy work: `DesignWorker` (atomic pointer handover).
+* Multithreading (`system.threads`, `WorkerPool`): `Engine::renderKey` may run on a worker thread. It must touch only
+  its own `KeyState` (output in `keyOut` / `frameOut`, noise from `ks.rng`) and read-only data; everything shared
+  (segment forces, frame, tube / direct buffers, noise bursts) happens in `mixKey` / `control` on the audio thread, in
+  key order, so the output is bit-identical to one thread (test `multithreading_renders_identically`). Workers set
+  FTZ/DAZ themselves; the pool is started at prepare() only.
 * `PianoProcessor::process` sets FTZ/DAZ (decaying resonators otherwise go denormal: 4x slowdown).
 * Offline renders are bit-exact for any block size (test), also when resampling from the internal rate (events
   map to internal sample ceil(e x ratio) from absolute positions). Anything per-chunk must not depend on chunk

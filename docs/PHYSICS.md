@@ -344,6 +344,11 @@ in every ringing string, audible with the brighter multipole mics (`model_swap_i
   48 kHz, 64-sample blocks: 48 poles ~20 %, 128 ~22 %, 256 ~25 % of one core. Sympathetic partials 4 / 16 / 32: ~19 /
   21 / 24 % (sympathetic resonance off: 14 %). Richness Eco / High / Ultra: ~18 / 22 / 23 %. Two more mics: +1 %. The
   editor's tooltips quote these.
+* Multithreading (Off / 2-4 threads, applied at prepare): the struck strings of the sounding keys run on a small
+  fork/join pool once 4 or more keys sound; the board, the sympathetic strings (coupled to board A every sample) and the
+  mics stay on the audio thread. Bit-identical output. 16-note pedalled chord at Ultra, 64-sample blocks: median block
+  load 30 % -> 21 % (2 threads) -> 19 % (4 threads); in the paced realtime path at 128 samples 40 % -> 26 % with no
+  block over budget (6 of 1500 without).
 ## Tuning
 
 Temperaments are built from their circle of fifths with exact comma fractions (Pythagorean comma

@@ -193,6 +193,7 @@ enum Param : ParamId
     kSysPolyphony = 1301,    ///< max sounding keys (quietest released key is faded out)
     kSysDetail = 1302,       ///< audibility thresholds for partial culling / voice shutdown
     kSysBoardPoles = 1303,   ///< soundboard pole count (0 = from the model richness)
+    kSysThreads = 1304,      ///< threads for the struck strings (item i = i + 1 threads; applied at prepare)
 
     kMaxParamId = 1400
 };

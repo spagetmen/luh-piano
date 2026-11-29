@@ -140,6 +140,15 @@ void declareParams(Builder& b)
            "board's ~1400 modes). More poles = a finer, less 'averaged' body colour in the mid and treble. CPU: the board "
            "and every air mic cost about in proportion (48 -> 128 poles ~ +2 %, 128 -> 256 ~ +3 % of one core with two mics "
            "at 48 kHz); model rebuilds take longer. 'From model richness': 48 / 64 / 96 / 128.");
+    // item order is saved-state compatibility: item i = i + 1 threads
+    b.list(kSysThreads, "system.threads", "Multithreading", "Threads", "System", {"Off", "2 threads", "3 threads", "4 threads"}, 0,
+           kParamSystem | kParamRestart,
+           "Spreads the strings of the sounding keys over more CPU cores (the soundboard, sympathetic strings and mics stay "
+           "on the host's audio thread). The sound is identical. Helps with many keys at once: dense pedalled playing, "
+           "high internal rates, Ultra richness, small host buffers. With few keys it does nothing (below 4 sounding "
+           "keys everything stays on one thread). Costs a little CPU on the extra cores while notes sound (they wait "
+           "briefly between steps) and competes with your other tracks: hosts already spread tracks over the cores, so "
+           "leave it Off unless this instrument alone overloads one core. Applies when the host restarts the plug-in.");
     b.add(kTranspose, "global.transpose", "Transpose", "Transpose", "st", "Global", -12, 12, 0, C::Integer, kLive,
           "Shifts incoming MIDI notes (the instrument's tuning stays where it is).");
 
@@ -983,8 +992,8 @@ void declareLayout(PluginDescriptor& d)
     // system settings (the editor adds its own interface preferences and the About page) ----------
     L.settings.push_back(at(sec("Performance", Accent::Default, 8,
                                 {span(item(kSysInternalRate, Widget::Menu), 2), span(item(kQuality, Widget::Menu), 2),
-                                 span(item(kSysDetail, Widget::Menu), 2), span(item(kSysBoardPoles, Widget::Menu), 2), item(kSysPolyphony),
-                                 item(kSympModes), span(readoutItem(kTelCpu, "DSP load"), 2),
+                                 span(item(kSysDetail, Widget::Menu), 2), span(item(kSysBoardPoles, Widget::Menu), 2),
+                                 span(item(kSysThreads, Widget::Menu), 2), item(kSysPolyphony), item(kSympModes), span(readoutItem(kTelCpu, "DSP load"), 2),
                                  span(readoutItem(kTelInternalRate, "Engine rate"), 2), span(readoutItem(kTelLatency, "Latency"), 2),
                                  span(readoutItem(kTelActiveModes, "Active modes"), 2), span(readoutItem(kTelActiveKeys, "Sounding keys"), 2)},
                                 "Saved with every preset and project (they change the sound slightly)."),

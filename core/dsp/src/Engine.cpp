@@ -78,6 +78,8 @@ constexpr double kModalMinDist = 0.08;    // m
 // board (d << 1) the near and direct fields carry the geometry and a mic over the centre sees little of most poles'
 // multipoles: there even a 2 % random share scattered the pair's level differences.
 constexpr double kHighOrderShare = 0.5, kHighOrderHz = 300.0, kHighOrderReach = 1.5, kHighOrderDist = 1.5;
+// sounding keys from which a chunk's struck strings are spread over the worker threads (fewer: not worth the hand-off)
+constexpr int kParallelMinKeys = 4;
 constexpr double kMonoRefHz = 100.0; // reference of the monopole's differentiation (gain 1 at this frequency)
 // Far-field level: each mode's multipole power equals the image-path mic's radiated term averaged over directions.
 constexpr double kModalLevel = 1.0;
@@ -246,6 +248,8 @@ void Engine::reset()
             k.outGlide = 0;
             k.catchIn = k.catchT = -1;
             k.coupleCtr = 0;
+            k.rng = 0x9E3779B9u * static_cast<uint32_t>(&k - keys_->data() + 1) | 1u;
+            k.frameUsed = true; // clears frameOut at the next render
         }
     numActive_ = numSymp_ = 0;
     if (symp_)
@@ -1726,6 +1730,16 @@ void Engine::renderKey(int k, int len)
     const float knock = static_cast<float>(dbToGain(P(kImpactKnock)));
     const bool rattle = kd.prepStiff > 0.0f;
     const float invStrings = 1.0f / static_cast<float>(strings);
+    // runs on any thread (WorkerPool): writes only this key's state and its output buffers (mixed in mixKey)
+    float* __restrict frameF = ks.frameOut;
+    if (ks.frameUsed) std::memset(frameF, 0, sizeof ks.frameOut);
+    ks.frameUsed = false;
+    auto keyNoise = [&ks] {
+        ks.rng ^= ks.rng << 13;
+        ks.rng ^= ks.rng >> 17;
+        ks.rng ^= ks.rng << 5;
+        return static_cast<float>(static_cast<int32_t>(ks.rng)) * (1.0f / 2147483648.0f);
+    };
 
     for (int i = 0; i < len; ++i)
     {
@@ -1814,8 +1828,8 @@ void Engine::renderKey(int k, int len)
         if (ks.catchT >= 0)
         {
             const float tau = static_cast<float>(ks.catchLen);
-            frameF_[i] += knock * ks.catchJ * static_cast<float>(sr_) * 1.5707963f / tau * std::sin(3.14159265f * (ks.catchT + 0.5f) / tau);
-            frameUsed_ = true;
+            frameF[i] += knock * ks.catchJ * static_cast<float>(sr_) * 1.5707963f / tau * std::sin(3.14159265f * (ks.catchT + 0.5f) / tau);
+            ks.frameUsed = true;
             if (++ks.catchT >= ks.catchLen) ks.catchT = -1;
         }
         // ---- E-Bow: velocity feedback, saturating force
@@ -1883,8 +1897,8 @@ void Engine::renderKey(int k, int len)
         if (Ftot != 0.0f)
         {
             Fb += knock * kd.strikeResidual * Ftot;
-            frameF_[i] += knock * kd.agraffeShare * Ftot;
-            frameUsed_ = true;
+            frameF[i] += knock * kd.agraffeShare * Ftot;
+            ks.frameUsed = true;
         }
         // ---- unison coupling through the bridge (Weinreich): each string's modes feel the bridge motion caused by
         //      the same partial of the other strings, z_i -= w_i sum_{j != i} w_j z_j. In-phase motion decays N-fold
@@ -1978,21 +1992,40 @@ void Engine::renderKey(int k, int len)
         if (kd.playStiff > 0.0f)
         {
             const float ex = std::abs(Fb) - kd.playGap;
-            if (ex > 0.0f) Fb += kd.playStiff * ex * (Fb > 0.0f ? 1.0f : -1.0f) * (0.6f + 0.4f * noise());
+            if (ex > 0.0f) Fb += kd.playStiff * ex * (Fb > 0.0f ? 1.0f : -1.0f) * (0.6f + 0.4f * keyNoise());
         }
-        keyF_[i] = Fb * kd.gain;
+        ks.keyOut[i] = Fb * kd.gain;
     }
+}
 
-    // route into the body
+void Engine::renderKeyJob(void* self, int item)
+{
+    auto* e = static_cast<Engine*>(self);
+    e->renderKey(e->activeList_[static_cast<size_t>(item)], e->chunkLen_);
+}
+
+void Engine::setThreads(int threads) { pool_.start(std::clamp(threads, 1, 8) - 1); }
+
+void Engine::mixKey(int k, int len)
+{
+    // route into the body (on the audio thread, in key order)
+    KeyState& ks = (*keys_)[static_cast<size_t>(k)];
+    const KeyDesign& kd = design_->keys[static_cast<size_t>(k)];
+    const float* keyF = ks.keyOut;
+    if (ks.frameUsed)
+    {
+        for (int i = 0; i < len; ++i) frameF_[i] += ks.frameOut[i];
+        frameUsed_ = true;
+    }
     const int body = static_cast<int>(P(kBodyType));
     const float feed = body == 0 ? 1.0f : (body == 1 ? 0.3f : 0.05f);
     float* seg = segF_[kd.segment];
-    for (int i = 0; i < len; ++i) seg[i] += keyF_[i] * feed;
+    for (int i = 0; i < len; ++i) seg[i] += keyF[i] * feed;
     segUsed_[kd.segment] = true;
     if (body == 1)
         for (int i = 0; i < len; ++i)
         {
-            const float r = ks.tr + keyF_[i] * (1.0f - kd.tubeDecay);
+            const float r = ks.tr + keyF[i] * (1.0f - kd.tubeDecay);
             const float nr = kd.tubeDecay * (kd.tubeCos * r - kd.tubeSin * ks.ti);
             const float ni = kd.tubeDecay * (kd.tubeSin * r + kd.tubeCos * ks.ti);
             ks.tr = nr;
@@ -2000,7 +2033,7 @@ void Engine::renderKey(int k, int len)
             tubeBuf_[i] += ni;
         }
     else if (body == 2)
-        for (int i = 0; i < len; ++i) directBuf_[i] += keyF_[i];
+        for (int i = 0; i < len; ++i) directBuf_[i] += keyF[i];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2054,7 +2087,13 @@ void Engine::renderChunk(int /*off*/, int len, const float* const* ext, int numE
     std::memset(frameF_, 0, sizeof frameF_);
     frameUsed_ = false;
 
-    for (int a = 0; a < numActive_; ++a) renderKey(activeList_[static_cast<size_t>(a)], len);
+    // struck strings: independent per key, so they may run on the worker threads; summed in key order below
+    chunkLen_ = len;
+    if (numActive_ >= kParallelMinKeys)
+        pool_.run(numActive_, &Engine::renderKeyJob, this);
+    else
+        for (int a = 0; a < numActive_; ++a) renderKey(activeList_[static_cast<size_t>(a)], len);
+    for (int a = 0; a < numActive_; ++a) mixKey(activeList_[static_cast<size_t>(a)], len);
     frameLive_ |= frameUsed_;
 
     // mechanical noise bursts

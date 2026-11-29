@@ -6,6 +6,7 @@
 #include "sim/dsp/Design.hpp"
 #include "sim/dsp/PianoParams.hpp"
 #include "sim/model/Telemetry.hpp"
+#include "WorkerPool.hpp"
 
 #include <array>
 #include <cstdint>
@@ -80,6 +81,13 @@ struct alignas(64) KeyState
     // scheduled keybed knock
     int knockIn = -1;
     float knockAmp = 0;
+
+    // Output of the current chunk. A key renders on any thread (Engine::renderKey, WorkerPool) into its own buffers;
+    // Engine::mixKey then sums the keys in key order, so the result does not depend on the threads.
+    alignas(32) float keyOut[kControlPeriod] {};   ///< bridge force (x key gain)
+    alignas(32) float frameOut[kControlPeriod] {}; ///< force into the frame (impact reaction, backcheck catch)
+    bool frameUsed = false;
+    uint32_t rng = 0x9E3779B9u; ///< own noise stream (termination buzz), seeded per key
 };
 
 struct NoiseBurst
@@ -112,6 +120,10 @@ public:
      *  ext may be null. */
     void render(float* const* out, const float* const* ext, int numExt, int n);
 
+    /** Not realtime: the struck strings of the sounding keys are spread over `threads` threads (the calling thread
+     *  and threads - 1 workers; <= 1: all on the calling thread). The output is identical either way. */
+    void setThreads(int threads);
+
     void fillTelemetry(TelemetryFrame& f);
     bool isSilent() const { return silentFrames_ > 4; }
 
@@ -120,6 +132,8 @@ private:
     void control();
     void renderChunk(int off, int len, const float* const* ext, int numExt);
     void renderKey(int k, int len);
+    void mixKey(int k, int len);
+    static void renderKeyJob(void* self, int item);
     void updateKeyPoles(int k, KeyState& ks, const KeyDesign& kd);
     void updateMics();
     void updateRoom();
@@ -132,6 +146,9 @@ private:
         return static_cast<float>(static_cast<int32_t>(rng_)) * (1.0f / 2147483648.0f);
     }
     void startExciter(int k, float velocity);
+
+    WorkerPool pool_;
+    int chunkLen_ = 0; ///< length of the chunk renderKeyJob renders
 
     const PianoDesign* design_ = nullptr;
     const double* values_ = nullptr;
@@ -187,7 +204,6 @@ private:
     alignas(32) float tubeBuf_[kControlPeriod] {};
     alignas(32) float directBuf_[kControlPeriod] {};
     alignas(32) float extStr_[kControlPeriod] {};
-    alignas(32) float keyF_[kControlPeriod] {};
     alignas(32) float frameF_[kControlPeriod] {}; ///< force into the frame modes (hammer reaction, backcheck)
     bool frameUsed_ = false;
     alignas(32) float busBuf_[kNumOutputBuses][2][kControlPeriod] {}; ///< chunk result per output bus

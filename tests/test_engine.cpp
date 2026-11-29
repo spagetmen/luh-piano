@@ -406,14 +406,55 @@ TEST(switching_a_mic_on_plays_no_stale_audio)
     }
 }
 
+TEST(multithreading_renders_identically)
+{
+    // the struck strings of a dense chord spread over 4 threads: bit-identical to one thread (each key renders into
+    // its own buffers and the keys are summed in key order), for any block size
+    std::vector<tu::TimedEvent> ev = {{0.0, tu::cc(64, 1.0f)}};
+    for (int n : {24, 31, 36, 43, 48, 52, 55, 60, 64, 67, 72, 79}) ev.push_back({0.002 * (n - 24), tu::noteOn(n, 0.8f)});
+    ev.push_back({0.25, tu::noteOff(60)});
+    auto threaded = [](int item) {
+        auto p = createPianoProcessor();
+        p->setParam(kSysThreads, item);
+        ProcessSetup s;
+        s.sampleRate = 48000.0;
+        s.maxBlockSize = 512;
+        s.offline = true;
+        p->prepare(s);
+        return p;
+    };
+    auto one = threaded(0), four = threaded(3);
+    const auto a = tu::render(*one, 0.5, ev, 48000.0, 256);
+    const auto b = tu::render(*four, 0.5, ev, 48000.0, 97);
+    size_t first = a.L.size();
+    for (size_t i = 0; i < a.L.size(); ++i)
+        if (a.L[i] != b.L[i] || a.R[i] != b.R[i])
+        {
+            first = i;
+            break;
+        }
+    CHECK(tu::peak(a.L) > 1e-3);
+    CHECK_MSG(first == a.L.size(), "first difference at sample %zu", first);
+}
+
 TEST(no_allocations_on_the_audio_thread)
 {
-    auto p = make(false, 48000.0, 256);
+    // with the worker pool on: posting jobs to it must not allocate either
+    auto p = createPianoProcessor();
+    p->setParam(kSysThreads, 3);
+    {
+        ProcessSetup s;
+        s.sampleRate = 48000.0;
+        s.maxBlockSize = 256;
+        s.offline = false;
+        p->prepare(s);
+    }
     // warm up (first notes, design pickup)
     tu::render(*p, 0.3, {{0.0, tu::noteOn(60, 0.8f)}});
     std::vector<float> L(256), R(256);
     float* outs[2] = {L.data(), R.data()};
-    Event evs[4] = {tu::noteOn(36, 1.0f), tu::noteOn(64, 0.6f), tu::cc(64, 1.0f), tu::noteOff(60)};
+    Event evs[7] = {tu::noteOn(36, 1.0f), tu::noteOn(64, 0.6f), tu::cc(64, 1.0f), tu::noteOff(60),
+                    tu::noteOn(48, 0.7f), tu::noteOn(55, 0.7f), tu::noteOn(72, 0.7f)}; // >= 4 keys: the pool runs
     ParamChange pcs[2] = {{0, kHammerHardness, 2.0}, {10, kMasterVolume, -6.0}};
     tf::gAllocations = 0;
     tf::gCountAllocations = true;
@@ -426,7 +467,7 @@ TEST(no_allocations_on_the_audio_thread)
         if (b == 3)
         {
             d.events = evs;
-            d.numEvents = 4;
+            d.numEvents = 7;
             d.paramChanges = pcs;
             d.numParamChanges = 2;
         }

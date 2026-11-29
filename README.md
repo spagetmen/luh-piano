@@ -127,8 +127,9 @@ The Settings button opens:
 
 * **Performance** - internal sample rate (the physics runs at up to 48 kHz by default and is resampled to the host:
   half the CPU in 88.2/96 kHz sessions), model richness (partials and board modes), soundboard resolution (48-256
-  poles), maximum sounding keys, decay detail, sympathetic partials, with live DSP load / latency readouts (each
-  setting's tooltip gives its measured CPU cost). These are saved in presets and projects
+  poles), multithreading (the strings of the sounding keys over 2-4 cores, identical output), maximum sounding keys,
+  decay detail, sympathetic partials, with live DSP load / latency readouts (each setting's tooltip gives its measured
+  CPU cost). These are saved in presets and projects
   because they change the sound slightly; "Keep my performance settings when loading presets" (a per-computer
   preference) makes the editor leave yours alone.
 * **MIDI** - controller map with MIDI learn (pick a parameter, move a knob or pedal), saved with the preset/project.
@@ -146,8 +147,8 @@ Luh Piano is free and stays free. If it is useful to you, you can support its de
 
 ## Status
 
-* `sim_tests`: 56 engine/model tests (pitch within 0.5 cent, temperaments to 0.001 cent, Scala, flageolet dampers,
-  bit-exact offline rendering incl. internal-rate resampling, no audio-thread allocations, seamless model swaps,
+* `sim_tests`: 57 engine/model tests (pitch within 0.5 cent, temperaments to 0.001 cent, Scala, flageolet dampers,
+  bit-exact offline rendering incl. internal-rate resampling and multithreading, no audio-thread allocations, seamless model swaps,
   body EQ, polyphony limit, MIDI map, stale-mic regression, pedal press over ringing notes, presets).
 * Steinberg validator: 47/47, extensive 537/537. `vst3_host_test`: all passed (audio, MIDI incl. CC64 through the
   controller proxies, automation, programs, state, PresetFile round trip, editor attached to a native window).

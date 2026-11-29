@@ -30,6 +30,7 @@ add_library(sim_dsp STATIC
     dsp/src/Design.cpp
     dsp/src/DesignWorker.cpp
     dsp/src/Engine.cpp
+    dsp/src/WorkerPool.cpp
     dsp/src/Processor.cpp
 )
 target_include_directories(sim_dsp PUBLIC dsp/include PRIVATE dsp/src)
